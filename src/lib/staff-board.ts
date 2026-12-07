@@ -1,5 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { TableState } from "@/domain/table-state";
+import {
+  deriveTableStatus,
+  type DerivedTableStatusResult,
+  type OrderRoundStatus,
+  type TableState,
+} from "@/domain/table-state";
 import { isStationOffline } from "@/lib/printing/kot-payload";
 import type { KotTicketPayload } from "@/lib/printing/printer-driver";
 import type { StaffSession } from "@/lib/staff-auth";
@@ -22,7 +27,7 @@ export interface PrintJobDTO {
 export interface StaffRoundDTO {
   id: string;
   round_no: number;
-  status: "draft" | "pending" | "confirmed" | "served";
+  status: OrderRoundStatus;
   created_at: string;
   confirmed_at: string | null;
   items: Array<{
@@ -41,6 +46,7 @@ export interface StaffTableDTO {
   label: string;
   session_id: string | null;
   state: TableState;
+  derivedStatus: DerivedTableStatusResult;
   table_pin: string | null;
   started_at: string | null;
   rounds: StaffRoundDTO[];
@@ -198,15 +204,18 @@ export async function loadStaffBoardData(
 
   const tables: StaffTableDTO[] = (tablesRes.data ?? []).map((t) => {
     const sess = sessionByTableId.get(t.id);
+    const rounds = sess ? (roundsBySession.get(sess.id) ?? []) : [];
+    const state: TableState = sess?.state ?? "empty";
     return {
       id: t.id,
       table_number: t.table_number,
       label: t.label,
       session_id: sess?.id ?? null,
-      state: sess?.state ?? "empty",
+      state,
+      derivedStatus: deriveTableStatus({ state }, rounds),
       table_pin: sess?.table_pin ?? null,
       started_at: sess?.started_at ?? null,
-      rounds: sess ? (roundsBySession.get(sess.id) ?? []) : [],
+      rounds,
     };
   });
 

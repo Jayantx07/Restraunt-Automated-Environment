@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  canCancelPendingRound,
   canGuestEditCart,
   canGuestRequestBill,
   canGuestSubmitOrder,
+  deriveTableStateBeforePending,
+  deriveTableStatus,
   getAllowedNextStates,
   getGuestOrderStatus,
   requiresRemovalReason,
@@ -78,5 +81,75 @@ describe("guest helpers & post-print removal rule", () => {
     expect(requiresRemovalReason("pending")).toBe(false);
     expect(requiresRemovalReason("confirmed")).toBe(true);
     expect(requiresRemovalReason("served")).toBe(true);
+  });
+
+  it("allows guest and waiter to cancel a pending round and restores prior state", () => {
+    expect(canCancelPendingRound("pending", "guest")).toBe(true);
+    expect(canCancelPendingRound("pending", "waiter")).toBe(true);
+    expect(canCancelPendingRound("confirmed", "guest")).toBe(false);
+
+    expect(transitionTableState("order_pending", "seated", "guest").ok).toBe(true);
+    expect(transitionTableState("order_pending", "served", "waiter").ok).toBe(true);
+
+    expect(deriveTableStateBeforePending([{ status: "draft" }])).toBe("seated");
+    expect(deriveTableStateBeforePending([{ status: "confirmed" }])).toBe("in_kitchen");
+    expect(deriveTableStateBeforePending([{ status: "served" }])).toBe("served");
+  });
+
+  it("allows ordering more while earlier round is in_kitchen", () => {
+    expect(canGuestSubmitOrder("in_kitchen")).toBe(true);
+    expect(transitionTableState("in_kitchen", "order_pending", "guest").ok).toBe(true);
+    expect(transitionTableState("in_kitchen", "order_pending", "waiter").ok).toBe(true);
+  });
+
+  it("deriveTableStatus computes honest status and keeps bill_requested/paid as badges", () => {
+    expect(deriveTableStatus({ state: "seated" }, [{ status: "draft" }])).toEqual({
+      status: "none",
+      guestStatus: null,
+      isBillRequested: false,
+      isPaid: false,
+      hasUnservedRounds: false,
+    });
+
+    expect(
+      deriveTableStatus({ state: "order_pending" }, [
+        { status: "confirmed" },
+        { status: "pending" },
+      ]),
+    ).toEqual({
+      status: "waiting_for_waiter",
+      guestStatus: "waiting_for_waiter",
+      isBillRequested: false,
+      isPaid: false,
+      hasUnservedRounds: true,
+    });
+
+    // Bill requested while confirmed round is still in kitchen -> NEVER reports Served
+    expect(
+      deriveTableStatus({ state: "bill_requested" }, [
+        { status: "served" },
+        { status: "confirmed" },
+      ]),
+    ).toEqual({
+      status: "in_kitchen",
+      guestStatus: "in_kitchen",
+      isBillRequested: true,
+      isPaid: false,
+      hasUnservedRounds: true,
+    });
+
+    // All active rounds served + paid badge
+    expect(
+      deriveTableStatus({ state: "paid" }, [
+        { status: "served" },
+        { status: "cancelled" },
+      ]),
+    ).toEqual({
+      status: "served",
+      guestStatus: "served",
+      isBillRequested: false,
+      isPaid: true,
+      hasUnservedRounds: false,
+    });
   });
 });

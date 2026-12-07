@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { transitionTableState, type TableState } from "@/domain/table-state";
+import {
+  deriveTableStateBeforePending,
+  deriveTableStatus,
+  transitionTableState,
+  type OrderRoundStatus,
+  type TableState,
+} from "@/domain/table-state";
 import { appendAuditLog } from "@/lib/guest-session";
 import { jsonError } from "@/lib/http";
 import { createPrintJobForRound } from "@/lib/printing/kot-service";
@@ -10,14 +16,17 @@ const actionSchema = z.object({
   action: z.enum([
     "seat_confirm",
     "confirm_order",
+    "cancel_pending",
     "mark_served",
     "mark_paid",
     "clear_table",
   ]),
+  reason: z.string().trim().max(200).optional(),
+  confirmUnservedPaid: z.boolean().optional(),
 });
 
 const ACTION_TARGET_STATE: Record<
-  z.infer<typeof actionSchema>["action"],
+  Exclude<z.infer<typeof actionSchema>["action"], "cancel_pending">,
   TableState
 > = {
   seat_confirm: "seated",
@@ -64,14 +73,122 @@ export async function POST(
     .maybeSingle();
 
   const currentState: TableState = (session?.state as TableState) ?? "empty";
+  const nowIso = new Date().toISOString();
+  let activeSessionId = session?.id ?? null;
+
+  if (parsed.data.action === "cancel_pending") {
+    const reason = parsed.data.reason?.trim() ?? "";
+    if (reason.length < 2) {
+      return jsonError(
+        "A cancellation reason is required to cancel a pending round.",
+        400,
+      );
+    }
+    if (!activeSessionId) {
+      return jsonError("No active table session.", 409);
+    }
+
+    const { data: roundRows } = await auth.supabase
+      .from("order_rounds")
+      .select("id, round_no, status")
+      .eq("restaurant_id", auth.session.restaurantId)
+      .eq("session_id", activeSessionId);
+
+    const allRounds = (roundRows ?? []) as Array<{
+      id: string;
+      round_no: number;
+      status: OrderRoundStatus;
+    }>;
+    const pendingRounds = allRounds.filter((r) => r.status === "pending");
+    if (pendingRounds.length === 0) {
+      return jsonError("No pending order to cancel.", 409);
+    }
+
+    const remainingRounds = allRounds.filter((r) => r.status !== "pending");
+    const restoredState = deriveTableStateBeforePending(remainingRounds);
+    const transition = transitionTableState(
+      currentState,
+      restoredState,
+      "waiter",
+    );
+    if (!transition.ok) {
+      return jsonError(transition.reason, 409);
+    }
+
+    await auth.supabase
+      .from("order_rounds")
+      .update({
+        status: "cancelled",
+        cancelled_at: nowIso,
+        cancel_reason: reason,
+        cancelled_by: `waiter:${auth.session.name}`,
+      })
+      .eq("restaurant_id", auth.session.restaurantId)
+      .eq("session_id", activeSessionId)
+      .eq("status", "pending");
+
+    await auth.supabase
+      .from("table_sessions")
+      .update({ state: transition.nextState })
+      .eq("id", activeSessionId)
+      .eq("restaurant_id", auth.session.restaurantId);
+
+    await auth.supabase
+      .from("staff_alerts")
+      .update({ resolved_at: nowIso })
+      .eq("restaurant_id", auth.session.restaurantId)
+      .eq("session_id", activeSessionId)
+      .eq("type", "order_pending")
+      .is("resolved_at", null);
+
+    await appendAuditLog(auth.supabase, {
+      restaurantId: auth.session.restaurantId,
+      sessionId: activeSessionId,
+      actorType: "waiter",
+      actorId: auth.session.staffId,
+      action: "order_cancelled",
+      details: {
+        tableNumber: table.table_number,
+        reason,
+        roundNos: pendingRounds.map((r) => r.round_no),
+        restoredState: transition.nextState,
+      },
+    });
+
+    return NextResponse.json({ ok: true, state: transition.nextState });
+  }
+
+  let unservedRoundsAtPayment = false;
+  if (parsed.data.action === "mark_paid" && activeSessionId) {
+    const { data: roundRows } = await auth.supabase
+      .from("order_rounds")
+      .select("id, status")
+      .eq("restaurant_id", auth.session.restaurantId)
+      .eq("session_id", activeSessionId);
+    const derived = deriveTableStatus(
+      { state: currentState },
+      (roundRows ?? []) as Array<{ status: OrderRoundStatus }>,
+    );
+    if (derived.hasUnservedRounds) {
+      if (!parsed.data.confirmUnservedPaid) {
+        return NextResponse.json(
+          {
+            error:
+              "This table still has unserved rounds. Confirm explicitly to mark as paid.",
+            requiresConfirmation: true,
+          },
+          { status: 409 },
+        );
+      }
+      unservedRoundsAtPayment = true;
+    }
+  }
+
   const targetState = ACTION_TARGET_STATE[parsed.data.action];
   const transition = transitionTableState(currentState, targetState, "waiter");
   if (!transition.ok) {
     return jsonError(transition.reason, 409);
   }
-
-  const nowIso = new Date().toISOString();
-  let activeSessionId = session?.id ?? null;
 
   if (!activeSessionId && targetState === "seated") {
     const tablePin = String(Math.floor(1000 + Math.random() * 9000));
@@ -182,6 +299,7 @@ export async function POST(
       tableNumber: table.table_number,
       fromState: currentState,
       toState: transition.nextState,
+      ...(unservedRoundsAtPayment ? { unservedRoundsAtPayment: true } : {}),
     },
   });
 

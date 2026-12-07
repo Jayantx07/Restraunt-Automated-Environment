@@ -18,9 +18,28 @@ export type TableState = (typeof TABLE_STATES)[number];
 
 export type ActorRole = "guest" | "waiter" | "admin" | "system";
 
-export type OrderRoundStatus = "draft" | "pending" | "confirmed" | "served";
+export type OrderRoundStatus =
+  | "draft"
+  | "pending"
+  | "confirmed"
+  | "served"
+  | "cancelled";
 
 export type GuestOrderStatus = "waiting_for_waiter" | "in_kitchen" | "served" | null;
+
+export type DerivedTableStatus =
+  | "none"
+  | "waiting_for_waiter"
+  | "in_kitchen"
+  | "served";
+
+export interface DerivedTableStatusResult {
+  status: DerivedTableStatus;
+  guestStatus: GuestOrderStatus;
+  isBillRequested: boolean;
+  isPaid: boolean;
+  hasUnservedRounds: boolean;
+}
 
 interface TransitionRule {
   from: TableState;
@@ -74,9 +93,27 @@ const TRANSITION_RULES: readonly TransitionRule[] = [
   },
   {
     from: "order_pending",
+    to: "seated",
+    allowedActors: ["guest", "waiter", "admin"],
+    description: "Pending round cancelled; table returns to seated",
+  },
+  {
+    from: "order_pending",
     to: "in_kitchen",
     allowedActors: ["waiter", "admin"],
     description: "Waiter confirms order at table and creates KOT print job",
+  },
+  {
+    from: "order_pending",
+    to: "served",
+    allowedActors: ["guest", "waiter", "admin"],
+    description: "Pending round cancelled; table returns to served",
+  },
+  {
+    from: "in_kitchen",
+    to: "order_pending",
+    allowedActors: ["guest", "waiter", "admin"],
+    description: "New round submitted while earlier round is in kitchen",
   },
   {
     from: "in_kitchen",
@@ -179,6 +216,73 @@ export function getAllowedNextStates(
 }
 
 /**
+ * Pure honest status derivation from session + rounds.
+ * - Any round pending -> waiting_for_waiter
+ * - Else any confirmed round not served -> in_kitchen
+ * - Else any served round -> served
+ * - Else -> none (null for guest)
+ * `bill_requested` and `paid` are badges and never replace this status.
+ */
+export function deriveTableStatus(
+  session: { state: TableState } | null | undefined,
+  rounds: ReadonlyArray<{ status: OrderRoundStatus }>,
+): DerivedTableStatusResult {
+  const activeRounds = rounds.filter(
+    (r) => r.status !== "draft" && r.status !== "cancelled",
+  );
+  const hasPending = activeRounds.some((r) => r.status === "pending");
+  const hasConfirmed = activeRounds.some((r) => r.status === "confirmed");
+  const hasServed = activeRounds.some((r) => r.status === "served");
+
+  let status: DerivedTableStatus = "none";
+  let guestStatus: GuestOrderStatus = null;
+
+  if (hasPending) {
+    status = "waiting_for_waiter";
+    guestStatus = "waiting_for_waiter";
+  } else if (hasConfirmed) {
+    status = "in_kitchen";
+    guestStatus = "in_kitchen";
+  } else if (hasServed) {
+    status = "served";
+    guestStatus = "served";
+  }
+
+  return {
+    status,
+    guestStatus,
+    isBillRequested: session?.state === "bill_requested",
+    isPaid: session?.state === "paid",
+    hasUnservedRounds: hasPending || hasConfirmed,
+  };
+}
+
+/**
+ * Computes the table_sessions.state to restore when a pending round is cancelled.
+ */
+export function deriveTableStateBeforePending(
+  remainingRounds: ReadonlyArray<{ status: OrderRoundStatus }>,
+): TableState {
+  const active = remainingRounds.filter(
+    (r) => r.status !== "draft" && r.status !== "cancelled",
+  );
+  if (active.some((r) => r.status === "pending")) return "order_pending";
+  if (active.some((r) => r.status === "confirmed")) return "in_kitchen";
+  if (active.some((r) => r.status === "served")) return "served";
+  return "seated";
+}
+
+export function canCancelPendingRound(
+  roundStatus: OrderRoundStatus,
+  actor: ActorRole,
+): boolean {
+  return (
+    roundStatus === "pending" &&
+    (actor === "guest" || actor === "waiter" || actor === "admin")
+  );
+}
+
+/**
  * Hard Rule 2: Guest status is only Waiting for waiter -> In kitchen -> Served.
  * No timers, no ETAs, no countdowns.
  */
@@ -213,7 +317,11 @@ export function canGuestEditCart(tableState: TableState): boolean {
 }
 
 export function canGuestSubmitOrder(tableState: TableState): boolean {
-  return tableState === "seated" || tableState === "served";
+  return (
+    tableState === "seated" ||
+    tableState === "in_kitchen" ||
+    tableState === "served"
+  );
 }
 
 export function canGuestRequestBill(tableState: TableState): boolean {

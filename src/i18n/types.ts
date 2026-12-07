@@ -71,4 +71,9 @@ export interface Dictionary {
   playAgain: string;
   memoryMovesPrefix: string;
   memoryWon: string;
+  cancelOrder: string;
+  orderCancelledTitle: string;
+  orderCancelledReasonPrefix: string;
+  billRequestedBadge: string;
+  inKitchenOrderMoreHint: string;
 }

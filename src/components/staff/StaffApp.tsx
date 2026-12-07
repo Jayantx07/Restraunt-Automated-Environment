@@ -90,16 +90,43 @@ export function StaffApp({ initialData }: StaffAppProps) {
     action:
       | "seat_confirm"
       | "confirm_order"
+      | "cancel_pending"
       | "mark_served"
       | "mark_paid"
       | "clear_table",
   ) {
+    let reason: string | undefined;
+    let confirmUnservedPaid = false;
+
+    if (action === "cancel_pending") {
+      const input = window.prompt(
+        `Reason for cancelling pending order on Table ${table.table_number}:`,
+      );
+      if (!input || input.trim().length < 2) {
+        showToast("Cancellation reason is required.");
+        return;
+      }
+      reason = input.trim();
+    }
+
+    if (action === "mark_paid" && table.derivedStatus.hasUnservedRounds) {
+      const ok = window.confirm(
+        `Table ${table.table_number} still has unserved rounds. Mark as paid anyway?`,
+      );
+      if (!ok) return;
+      confirmUnservedPaid = true;
+    }
+
     setBusyKey(`${table.id}:${action}`);
     try {
       const res = await fetch(`/api/staff/tables/${table.id}/action`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({
+          action,
+          ...(reason ? { reason } : {}),
+          ...(confirmUnservedPaid ? { confirmUnservedPaid: true } : {}),
+        }),
       });
       const body = (await res.json()) as { error?: string };
       if (!res.ok) {
@@ -109,7 +136,9 @@ export function StaffApp({ initialData }: StaffAppProps) {
       showToast(
         action === "confirm_order"
           ? `Table ${table.table_number} confirmed & KOT queued.`
-          : `Table ${table.table_number} updated.`,
+          : action === "cancel_pending"
+            ? `Table ${table.table_number} pending order cancelled.`
+            : `Table ${table.table_number} updated.`,
       );
       await refreshBoard();
     } finally {
@@ -284,10 +313,37 @@ export function StaffApp({ initialData }: StaffAppProps) {
           </section>
         )}
 
-        {data.tables.map((table) => (
+        {data.tables.map((table) => {
+          const derived = table.derivedStatus;
+          const statusLabel =
+            derived.status === "waiting_for_waiter"
+              ? "Waiting for waiter"
+              : derived.status === "in_kitchen"
+                ? "In kitchen"
+                : derived.status === "served"
+                  ? "Served"
+                  : table.state.replace(/_/g, " ");
+          const cardBorderClass =
+            derived.status === "waiting_for_waiter"
+              ? "border-amber-300"
+              : derived.status === "in_kitchen"
+                ? "border-orange-300"
+                : derived.status === "served"
+                  ? "border-emerald-300"
+                  : "border-stone-200";
+          const pillClass =
+            derived.status === "waiting_for_waiter"
+              ? "bg-amber-100 text-amber-900"
+              : derived.status === "in_kitchen"
+                ? "bg-orange-100 text-orange-900"
+                : derived.status === "served"
+                  ? "bg-emerald-100 text-emerald-900"
+                  : "bg-stone-100 text-stone-800";
+
+          return (
           <section
             key={table.id}
-            className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs"
+            className={`rounded-2xl border bg-white p-4 shadow-xs ${cardBorderClass}`}
           >
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -301,9 +357,23 @@ export function StaffApp({ initialData }: StaffAppProps) {
                     : ""}
                 </p>
               </div>
-              <span className="rounded-full bg-stone-100 px-3 py-1 text-xs font-bold uppercase text-stone-800">
-                {table.state.replace(/_/g, " ")}
-              </span>
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${pillClass}`}
+                >
+                  {statusLabel}
+                </span>
+                {derived.isBillRequested && (
+                  <span className="rounded-full bg-stone-900 px-2.5 py-1 text-[11px] font-bold uppercase text-white">
+                    Bill requested
+                  </span>
+                )}
+                {derived.isPaid && (
+                  <span className="rounded-full bg-emerald-700 px-2.5 py-1 text-[11px] font-bold uppercase text-white">
+                    Paid
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Table State Actions */}
@@ -320,17 +390,29 @@ export function StaffApp({ initialData }: StaffAppProps) {
               )}
 
               {table.state === "order_pending" && (
-                <button
-                  type="button"
-                  disabled={busyKey !== null}
-                  onClick={() => void handleTableAction(table, "confirm_order")}
-                  className="min-h-10 rounded-xl bg-amber-700 px-3.5 text-xs font-bold text-white"
-                >
-                  Confirm Order &amp; Print KOT
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => void handleTableAction(table, "confirm_order")}
+                    className="min-h-10 rounded-xl bg-amber-700 px-3.5 text-xs font-bold text-white"
+                  >
+                    Confirm Order &amp; Print KOT
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => void handleTableAction(table, "cancel_pending")}
+                    className="min-h-10 rounded-xl border border-rose-300 bg-rose-50 px-3.5 text-xs font-bold text-rose-800"
+                  >
+                    Cancel Pending
+                  </button>
+                </>
               )}
 
-              {table.state === "in_kitchen" && (
+              {(table.state === "in_kitchen" ||
+                derived.status === "in_kitchen") &&
+                table.state !== "paid" && (
                 <button
                   type="button"
                   disabled={busyKey !== null}
@@ -468,7 +550,8 @@ export function StaffApp({ initialData }: StaffAppProps) {
               </div>
             )}
           </section>
-        ))}
+          );
+        })}
       </main>
 
       {toast && (

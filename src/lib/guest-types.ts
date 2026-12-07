@@ -1,5 +1,6 @@
 import type { CartPricingSummary } from "@/domain/offers";
 import type {
+  DerivedTableStatusResult,
   GuestOrderStatus,
   OrderRoundStatus,
   TableState,
@@ -83,6 +84,9 @@ export interface OrderRoundDTO {
   created_at: string;
   confirmed_at: string | null;
   served_at: string | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
+  cancelled_by?: string | null;
   items: OrderItemDTO[];
 }
 
@@ -110,6 +114,13 @@ export interface GuestTableBootstrap {
     started_at: string;
   };
   guestStatus: GuestOrderStatus;
+  derivedStatus: DerivedTableStatusResult;
+  latestCancelledRound: {
+    round_no: number;
+    cancel_reason: string | null;
+    cancelled_by: string | null;
+    cancelled_at: string | null;
+  } | null;
   categories: MenuCategoryDTO[];
   menuItems: MenuItemDTO[];
   addons: AddonOptionDTO[];

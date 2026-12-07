@@ -72,4 +72,10 @@ export const hi: Dictionary = {
   playAgain: "फिर से खेलें",
   memoryMovesPrefix: "चालें:",
   memoryWon: "सभी जोड़ियाँ मिल गईं!",
+  cancelOrder: "ऑर्डर रद्द करें",
+  orderCancelledTitle: "ऑर्डर रद्द किया गया",
+  orderCancelledReasonPrefix: "कारण:",
+  billRequestedBadge: "बिल मांगा गया",
+  inKitchenOrderMoreHint:
+    "पिछले व्यंजन किचन में बन रहे हैं। आप कभी भी और राउंड भेज सकते हैं।",
 };

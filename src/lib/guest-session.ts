@@ -7,7 +7,7 @@ import {
   type Offer,
 } from "@/domain/offers";
 import {
-  getGuestOrderStatus,
+  deriveTableStatus,
   transitionTableState,
   type TableState,
 } from "@/domain/table-state";
@@ -314,7 +314,9 @@ export async function loadGuestBootstrap(
       .eq("active", true),
     supabase
       .from("order_rounds")
-      .select("id, round_no, status, created_at, confirmed_at, served_at")
+      .select(
+        "id, round_no, status, created_at, confirmed_at, served_at, cancelled_at, cancel_reason, cancelled_by",
+      )
       .eq("restaurant_id", ctx.restaurant.id)
       .eq("session_id", session.id)
       .order("round_no", { ascending: true }),
@@ -333,6 +335,9 @@ export async function loadGuestBootstrap(
     created_at: string;
     confirmed_at: string | null;
     served_at: string | null;
+    cancelled_at: string | null;
+    cancel_reason: string | null;
+    cancelled_by: string | null;
   }>;
 
   const roundIds = roundRows.map((r) => r.id);
@@ -365,7 +370,11 @@ export async function loadGuestBootstrap(
   );
   const activeOffers = domainOffers.filter((o) => isOfferActive(o, now));
 
-  const cartItemsForOffers: CartOfferItem[] = itemRows.map((item) => ({
+  const billableItems = rounds
+    .filter((r) => r.status !== "cancelled")
+    .flatMap((r) => r.items);
+
+  const cartItemsForOffers: CartOfferItem[] = billableItems.map((item) => ({
     lineId: item.id,
     menuItemId: item.menu_item_id,
     categoryId: categoryByMenuItemId.get(item.menu_item_id) ?? "",
@@ -411,6 +420,10 @@ export async function loadGuestBootstrap(
       percent_off: row.percent_off ? Number(row.percent_off) : null,
     }));
 
+  const derivedStatus = deriveTableStatus(session, rounds);
+  const cancelledRounds = rounds.filter((r) => r.status === "cancelled");
+  const lastCancelled = cancelledRounds[cancelledRounds.length - 1] ?? null;
+
   return {
     restaurant: ctx.restaurant,
     settings: ctx.settings,
@@ -420,7 +433,16 @@ export async function loadGuestBootstrap(
       label: ctx.table.label,
     },
     session,
-    guestStatus: getGuestOrderStatus(session.state),
+    guestStatus: derivedStatus.guestStatus,
+    derivedStatus,
+    latestCancelledRound: lastCancelled
+      ? {
+          round_no: lastCancelled.round_no,
+          cancel_reason: lastCancelled.cancel_reason ?? null,
+          cancelled_by: lastCancelled.cancelled_by ?? null,
+          cancelled_at: lastCancelled.cancelled_at ?? null,
+        }
+      : null,
     categories: (categoriesRes.data ?? []) as MenuCategoryDTO[],
     menuItems,
     addons: (addonsRes.data ?? []) as AddonOptionDTO[],

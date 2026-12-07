@@ -269,6 +269,26 @@ export function GuestApp({
     }
   }
 
+  async function handleCancelOrder() {
+    setBusy(true);
+    try {
+      const res = await fetch(`${baseApi}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        showToast(body.error ?? "Could not cancel order.");
+        return;
+      }
+      await refreshState();
+      showToast(dict.orderCancelledTitle);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleDevWaiterAction(
     action:
       | "seat_confirm"
@@ -703,6 +723,12 @@ export function GuestApp({
                   </p>
                 )}
 
+                {canSubmit && tableState === "in_kitchen" && (
+                  <p className="rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
+                    {dict.inKitchenOrderMoreHint}
+                  </p>
+                )}
+
                 {data.settings.require_table_pin && canSubmit && (
                   <div className="rounded-2xl border border-stone-200 bg-white p-3.5">
                     <label
@@ -747,7 +773,33 @@ export function GuestApp({
 
         {activeTab === "status" && (
           <div className="space-y-4">
+            {data.latestCancelledRound && (
+              <div
+                className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+                data-testid="order-cancelled-banner"
+              >
+                <p className="font-bold">{dict.orderCancelledTitle}</p>
+                {data.latestCancelledRound.cancel_reason && (
+                  <p className="mt-0.5">
+                    {dict.orderCancelledReasonPrefix}{" "}
+                    {data.latestCancelledRound.cancel_reason}
+                  </p>
+                )}
+              </div>
+            )}
+
             <section className="rounded-3xl border border-stone-200 bg-white p-5 shadow-xs">
+              {data.derivedStatus.isBillRequested && (
+                <div className="mb-4 flex justify-end">
+                  <span
+                    className="rounded-full bg-stone-900 px-3 py-1 text-[11px] font-bold text-white"
+                    data-testid="bill-requested-badge"
+                  >
+                    {dict.billRequestedBadge}
+                  </span>
+                </div>
+              )}
+
               {/* Strictly Waiting for waiter -> In kitchen -> Served, no timers */}
               <div className="space-y-4">
                 <StatusStep
@@ -775,7 +827,7 @@ export function GuestApp({
                 <LazyWaitingExperience dict={dict} />
               )}
 
-              <div className="mt-5 flex gap-2.5">
+              <div className="mt-5 flex flex-wrap gap-2.5">
                 <button
                   type="button"
                   onClick={() => setActiveTab("menu")}
@@ -783,6 +835,16 @@ export function GuestApp({
                 >
                   {dict.orderMore}
                 </button>
+                {data.guestStatus === "waiting_for_waiter" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleCancelOrder}
+                    className="min-h-12 flex-1 rounded-xl border border-rose-300 bg-rose-50 text-sm font-bold text-rose-800"
+                  >
+                    {dict.cancelOrder}
+                  </button>
+                )}
                 {canRequestBill && (
                   <button
                     type="button"
@@ -804,7 +866,9 @@ export function GuestApp({
               {dict.billTitle}
             </h2>
 
-            {data.rounds.map((round) => (
+            {data.rounds
+              .filter((round) => round.status !== "cancelled")
+              .map((round) => (
               <section
                 key={round.id}
                 className="rounded-2xl border border-stone-200 bg-white p-4"

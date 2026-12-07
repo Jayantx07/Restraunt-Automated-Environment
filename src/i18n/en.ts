@@ -72,4 +72,10 @@ export const en: Dictionary = {
   playAgain: "Play again",
   memoryMovesPrefix: "Moves:",
   memoryWon: "All pairs matched!",
+  cancelOrder: "Cancel order",
+  orderCancelledTitle: "Order cancelled",
+  orderCancelledReasonPrefix: "Reason:",
+  billRequestedBadge: "Bill requested",
+  inKitchenOrderMoreHint:
+    "Your earlier dishes are in the kitchen. You can send another round anytime.",
 };
