@@ -320,6 +320,7 @@ export function GuestApp({
     return (
       <div className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-between bg-stone-50 px-5 py-8 text-stone-900">
         <div className="space-y-6">
+          <OfflineBanner variant="guest" />
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">

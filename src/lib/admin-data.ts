@@ -70,6 +70,11 @@ function mapOffersToDomain(rows: AdminOfferDTO[]): Offer[] {
 
 const REMOVAL_ACTION_KEYWORDS = ["remove", "reduce", "delete", "void"];
 
+export function isRemovalAuditAction(action: string): boolean {
+  const lower = action.toLowerCase();
+  return REMOVAL_ACTION_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
 export async function loadAdminDashboardData(
   supabase: SupabaseClient,
   session: AdminSession,
