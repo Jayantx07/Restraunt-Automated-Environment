@@ -1,0 +1,242 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { TableState } from "@/domain/table-state";
+import { isStationOffline } from "@/lib/printing/kot-payload";
+import type { KotTicketPayload } from "@/lib/printing/printer-driver";
+import type { StaffSession } from "@/lib/staff-auth";
+
+export type PrintJobStatus = "queued" | "printed" | "failed" | "manual_sent";
+
+export interface PrintJobDTO {
+  id: string;
+  session_id: string;
+  round_id: string;
+  status: PrintJobStatus;
+  is_reprint: boolean;
+  error_message: string | null;
+  payload: KotTicketPayload;
+  created_at: string;
+  printed_at: string | null;
+  manual_sent_at: string | null;
+}
+
+export interface StaffRoundDTO {
+  id: string;
+  round_no: number;
+  status: "draft" | "pending" | "confirmed" | "served";
+  created_at: string;
+  confirmed_at: string | null;
+  items: Array<{
+    id: string;
+    name_snapshot: string;
+    qty: number;
+    variant: string | null;
+    notes: string | null;
+  }>;
+  latest_print_job: PrintJobDTO | null;
+}
+
+export interface StaffTableDTO {
+  id: string;
+  table_number: number;
+  label: string;
+  session_id: string | null;
+  state: TableState;
+  table_pin: string | null;
+  started_at: string | null;
+  rounds: StaffRoundDTO[];
+}
+
+export interface StaffOpenAlertDTO {
+  id: string;
+  table_id: string;
+  table_number: number;
+  type: string;
+  claimed_by_staff_id: string | null;
+  created_at: string;
+}
+
+export interface StaffBoardBootstrap {
+  staff: {
+    staffId: string;
+    name: string;
+    role: "waiter" | "admin";
+    restaurantId: string;
+    restaurantSlug: string;
+    restaurantName: string;
+  };
+  requireTablePin: boolean;
+  stationOffline: boolean;
+  stationLastSeenAt: string | null;
+  openAlerts: StaffOpenAlertDTO[];
+  tables: StaffTableDTO[];
+}
+
+export async function loadStaffBoardData(
+  supabase: SupabaseClient,
+  session: StaffSession,
+): Promise<StaffBoardBootstrap> {
+  const restaurantId = session.restaurantId;
+
+  const [settingsRes, tablesRes, activeSessionsRes, openAlertsRes] =
+    await Promise.all([
+      supabase
+        .from("restaurant_settings")
+        .select("station_last_seen_at, require_table_pin")
+        .eq("restaurant_id", restaurantId)
+        .maybeSingle(),
+      supabase
+        .from("dining_tables")
+        .select("id, table_number, label")
+        .eq("restaurant_id", restaurantId)
+        .eq("active", true)
+        .order("table_number", { ascending: true }),
+      supabase
+        .from("table_sessions")
+        .select("id, table_id, state, table_pin, started_at")
+        .eq("restaurant_id", restaurantId)
+        .is("closed_at", null),
+      supabase
+        .from("staff_alerts")
+        .select("id, table_id, type, claimed_by_staff_id, created_at")
+        .eq("restaurant_id", restaurantId)
+        .is("resolved_at", null)
+        .order("created_at", { ascending: false }),
+    ]);
+
+  const activeSessions = (activeSessionsRes.data ?? []) as Array<{
+    id: string;
+    table_id: string;
+    state: TableState;
+    table_pin: string | null;
+    started_at: string;
+  }>;
+  const sessionByTableId = new Map(activeSessions.map((s) => [s.table_id, s]));
+  const sessionIds = activeSessions.map((s) => s.id);
+
+  const roundsBySession = new Map<string, StaffRoundDTO[]>();
+
+  if (sessionIds.length > 0) {
+    const [roundsRes, jobsRes] = await Promise.all([
+      supabase
+        .from("order_rounds")
+        .select("id, session_id, round_no, status, created_at, confirmed_at")
+        .eq("restaurant_id", restaurantId)
+        .in("session_id", sessionIds)
+        .neq("status", "draft")
+        .order("round_no", { ascending: true }),
+      supabase
+        .from("print_jobs")
+        .select(
+          "id, session_id, round_id, status, is_reprint, error_message, payload, created_at, printed_at, manual_sent_at",
+        )
+        .eq("restaurant_id", restaurantId)
+        .in("session_id", sessionIds)
+        .order("created_at", { ascending: false }),
+    ]);
+
+    const roundRows = (roundsRes.data ?? []) as Array<{
+      id: string;
+      session_id: string;
+      round_no: number;
+      status: StaffRoundDTO["status"];
+      created_at: string;
+      confirmed_at: string | null;
+    }>;
+
+    const roundIds = roundRows.map((r) => r.id);
+    const itemsByRound = new Map<
+      string,
+      StaffRoundDTO["items"]
+    >();
+
+    if (roundIds.length > 0) {
+      const { data: itemRows } = await supabase
+        .from("order_items")
+        .select("id, round_id, name_snapshot, qty, variant, notes")
+        .eq("restaurant_id", restaurantId)
+        .in("round_id", roundIds)
+        .order("created_at", { ascending: true });
+
+      for (const item of itemRows ?? []) {
+        const list = itemsByRound.get(item.round_id) ?? [];
+        list.push({
+          id: item.id,
+          name_snapshot: item.name_snapshot,
+          qty: Number(item.qty),
+          variant: item.variant ?? null,
+          notes: item.notes ?? null,
+        });
+        itemsByRound.set(item.round_id, list);
+      }
+    }
+
+    const latestJobByRound = new Map<string, PrintJobDTO>();
+    for (const job of (jobsRes.data ?? []) as PrintJobDTO[]) {
+      if (!latestJobByRound.has(job.round_id)) {
+        latestJobByRound.set(job.round_id, job);
+      }
+    }
+
+    for (const r of roundRows) {
+      const list = roundsBySession.get(r.session_id) ?? [];
+      list.push({
+        id: r.id,
+        round_no: r.round_no,
+        status: r.status,
+        created_at: r.created_at,
+        confirmed_at: r.confirmed_at,
+        items: itemsByRound.get(r.id) ?? [],
+        latest_print_job: latestJobByRound.get(r.id) ?? null,
+      });
+      roundsBySession.set(r.session_id, list);
+    }
+  }
+
+  const tableNumberById = new Map(
+    (tablesRes.data ?? []).map((t) => [t.id, t.table_number]),
+  );
+
+  const tables: StaffTableDTO[] = (tablesRes.data ?? []).map((t) => {
+    const sess = sessionByTableId.get(t.id);
+    return {
+      id: t.id,
+      table_number: t.table_number,
+      label: t.label,
+      session_id: sess?.id ?? null,
+      state: sess?.state ?? "empty",
+      table_pin: sess?.table_pin ?? null,
+      started_at: sess?.started_at ?? null,
+      rounds: sess ? (roundsBySession.get(sess.id) ?? []) : [],
+    };
+  });
+
+  const openAlerts: StaffOpenAlertDTO[] = (openAlertsRes.data ?? []).map(
+    (a) => ({
+      id: a.id,
+      table_id: a.table_id,
+      table_number: tableNumberById.get(a.table_id) ?? 0,
+      type: a.type,
+      claimed_by_staff_id: a.claimed_by_staff_id,
+      created_at: a.created_at,
+    }),
+  );
+
+  const stationLastSeenAt =
+    (settingsRes.data?.station_last_seen_at as string | null) ?? null;
+
+  return {
+    staff: {
+      staffId: session.staffId,
+      name: session.name,
+      role: session.role,
+      restaurantId: session.restaurantId,
+      restaurantSlug: session.restaurantSlug,
+      restaurantName: session.restaurantName,
+    },
+    requireTablePin: Boolean(settingsRes.data?.require_table_pin ?? false),
+    stationOffline: isStationOffline(stationLastSeenAt),
+    stationLastSeenAt,
+    openAlerts,
+    tables,
+  };
+}

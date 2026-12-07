@@ -1,0 +1,89 @@
+import { NextResponse, type NextRequest } from "next/server";
+import { adminStaffUpdateSchema } from "@/domain/schemas";
+import { requireAdminApiContext } from "@/lib/admin-auth";
+import { appendAuditLog } from "@/lib/guest-session";
+import { jsonError } from "@/lib/http";
+
+export async function PATCH(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  const auth = await requireAdminApiContext();
+  if (!auth.ok) return auth.response;
+  const { id } = await context.params;
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonError("Invalid JSON body.", 400);
+  }
+
+  const parsed = adminStaffUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return jsonError(
+      parsed.error.issues[0]?.message ?? "Invalid staff update.",
+      400,
+    );
+  }
+
+  const { data: target } = await auth.supabase
+    .from("staff")
+    .select("id, name, role, active")
+    .eq("id", id)
+    .eq("restaurant_id", auth.session.restaurantId)
+    .maybeSingle();
+
+  if (!target) {
+    return jsonError("Staff member not found.", 404);
+  }
+
+  if (parsed.data.active !== undefined) {
+    if (target.id === auth.session.staffId && !parsed.data.active) {
+      return jsonError("You cannot deactivate your own admin account.", 400);
+    }
+    const { error } = await auth.supabase
+      .from("staff")
+      .update({ active: parsed.data.active })
+      .eq("id", id)
+      .eq("restaurant_id", auth.session.restaurantId);
+
+    if (error) {
+      return jsonError(error.message, 500);
+    }
+
+    await appendAuditLog(auth.supabase, {
+      restaurantId: auth.session.restaurantId,
+      sessionId: null,
+      actorType: "admin",
+      actorId: auth.session.staffId,
+      action: parsed.data.active ? "staff_activated" : "staff_deactivated",
+      details: { staffId: id, name: target.name },
+    });
+  }
+
+  if (parsed.data.pin !== undefined) {
+    const { error: pinErr } = await auth.supabase.rpc("set_staff_pin", {
+      p_staff_id: id,
+      p_restaurant_id: auth.session.restaurantId,
+      p_pin: parsed.data.pin,
+    });
+    if (pinErr) {
+      return jsonError(
+        "Could not reset PIN. Ensure migration 0002_admin_enhancements.sql is applied.",
+        500,
+      );
+    }
+
+    await appendAuditLog(auth.supabase, {
+      restaurantId: auth.session.restaurantId,
+      sessionId: null,
+      actorType: "admin",
+      actorId: auth.session.staffId,
+      action: "staff_pin_reset",
+      details: { staffId: id, name: target.name },
+    });
+  }
+
+  return NextResponse.json({ ok: true });
+}
