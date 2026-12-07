@@ -117,4 +117,5 @@ export interface GuestTableBootstrap {
   rounds: OrderRoundDTO[];
   pricing: CartPricingSummary;
   hasRated: boolean;
+  realtimeToken: string;
 }

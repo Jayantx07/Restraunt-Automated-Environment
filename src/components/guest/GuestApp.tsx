@@ -10,7 +10,6 @@ import {
 } from "@/domain/table-state";
 import { getDictionary, type Locale } from "@/i18n";
 import type { GuestTableBootstrap, MenuItemDTO } from "@/lib/guest-types";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { DishBottomSheet } from "@/components/guest/DishBottomSheet";
 
@@ -90,111 +89,19 @@ export function GuestApp({
     }
   }, [baseApi]);
 
-  // Real-time updates from Supabase Postgres Changes
+  // Private session-scoped live updates via signed guest SSE stream
   useEffect(() => {
-    const supabase = createSupabaseBrowserClient();
-    if (!supabase) return;
+    const token = data.realtimeToken;
+    let source: EventSource | null = null;
 
-    const sessionId = data.session.id;
-    const channel = supabase
-      .channel(`guest-session-${sessionId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "table_sessions",
-          filter: `id=eq.${sessionId}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "order_rounds",
-          filter: `session_id=eq.${sessionId}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "order_items",
-          filter: `restaurant_id=eq.${data.restaurant.id}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "menu_items",
-          filter: `restaurant_id=eq.${data.restaurant.id}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "menu_categories",
-          filter: `restaurant_id=eq.${data.restaurant.id}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "addon_options",
-          filter: `restaurant_id=eq.${data.restaurant.id}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "offers",
-          filter: `restaurant_id=eq.${data.restaurant.id}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "restaurants",
-          filter: `id=eq.${data.restaurant.id}`,
-        },
-        () => {
-          void refreshState();
-        },
-      )
-      .subscribe();
+    if (token && typeof EventSource !== "undefined") {
+      source = new EventSource(
+        `${baseApi}/events?token=${encodeURIComponent(token)}`,
+      );
+      source.addEventListener("refresh", () => {
+        void refreshState();
+      });
+    }
 
     const onFocusOrVisible = () => {
       if (document.visibilityState === "visible") {
@@ -207,9 +114,9 @@ export function GuestApp({
     return () => {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
-      void supabase.removeChannel(channel);
+      source?.close();
     };
-  }, [data.session.id, data.restaurant.id, refreshState]);
+  }, [baseApi, data.realtimeToken, data.session.id, refreshState]);
 
   const tableState = data.session.state;
   const canEdit = canGuestEditCart(tableState);

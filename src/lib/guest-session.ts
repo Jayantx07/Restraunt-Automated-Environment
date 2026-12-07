@@ -11,6 +11,7 @@ import {
   transitionTableState,
   type TableState,
 } from "@/domain/table-state";
+import { mintGuestRealtimeToken } from "@/lib/guest-realtime-token";
 import type {
   AddonOptionDTO,
   GuestTableBootstrap,
@@ -427,5 +428,9 @@ export async function loadGuestBootstrap(
     rounds,
     pricing,
     hasRated: Boolean(ratingRes.data),
+    realtimeToken: mintGuestRealtimeToken({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+    }),
   };
 }
