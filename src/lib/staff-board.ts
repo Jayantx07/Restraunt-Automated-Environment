@@ -61,6 +61,20 @@ export interface StaffOpenAlertDTO {
   created_at: string;
 }
 
+export interface StaffMenuCategoryDTO {
+  id: string;
+  name_en: string;
+}
+
+export interface StaffMenuItemDTO {
+  id: string;
+  category_id: string;
+  veg: boolean;
+  name_en: string;
+  price_paise: number;
+  variants: Array<{ name_en: string; price_paise: number }>;
+}
+
 export interface StaffBoardBootstrap {
   staff: {
     staffId: string;
@@ -75,6 +89,8 @@ export interface StaffBoardBootstrap {
   stationLastSeenAt: string | null;
   openAlerts: StaffOpenAlertDTO[];
   tables: StaffTableDTO[];
+  menuCategories: StaffMenuCategoryDTO[];
+  menuItems: StaffMenuItemDTO[];
 }
 
 export async function loadStaffBoardData(
@@ -83,31 +99,49 @@ export async function loadStaffBoardData(
 ): Promise<StaffBoardBootstrap> {
   const restaurantId = session.restaurantId;
 
-  const [settingsRes, tablesRes, activeSessionsRes, openAlertsRes] =
-    await Promise.all([
-      supabase
-        .from("restaurant_settings")
-        .select("station_last_seen_at, require_table_pin")
-        .eq("restaurant_id", restaurantId)
-        .maybeSingle(),
-      supabase
-        .from("dining_tables")
-        .select("id, table_number, label")
-        .eq("restaurant_id", restaurantId)
-        .eq("active", true)
-        .order("table_number", { ascending: true }),
-      supabase
-        .from("table_sessions")
-        .select("id, table_id, state, table_pin, started_at")
-        .eq("restaurant_id", restaurantId)
-        .is("closed_at", null),
-      supabase
-        .from("staff_alerts")
-        .select("id, table_id, type, claimed_by_staff_id, created_at")
-        .eq("restaurant_id", restaurantId)
-        .is("resolved_at", null)
-        .order("created_at", { ascending: false }),
-    ]);
+  const [
+    settingsRes,
+    tablesRes,
+    activeSessionsRes,
+    openAlertsRes,
+    categoriesRes,
+    menuItemsRes,
+  ] = await Promise.all([
+    supabase
+      .from("restaurant_settings")
+      .select("station_last_seen_at, require_table_pin")
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle(),
+    supabase
+      .from("dining_tables")
+      .select("id, table_number, label")
+      .eq("restaurant_id", restaurantId)
+      .eq("active", true)
+      .order("table_number", { ascending: true }),
+    supabase
+      .from("table_sessions")
+      .select("id, table_id, state, table_pin, started_at")
+      .eq("restaurant_id", restaurantId)
+      .is("closed_at", null),
+    supabase
+      .from("staff_alerts")
+      .select("id, table_id, type, claimed_by_staff_id, created_at")
+      .eq("restaurant_id", restaurantId)
+      .is("resolved_at", null)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("menu_categories")
+      .select("id, name_en")
+      .eq("restaurant_id", restaurantId)
+      .eq("active", true)
+      .order("sort_order", { ascending: true }),
+    supabase
+      .from("menu_items")
+      .select("id, category_id, veg, name_en, price_paise, variants")
+      .eq("restaurant_id", restaurantId)
+      .eq("available", true)
+      .order("name_en", { ascending: true }),
+  ]);
 
   const activeSessions = (activeSessionsRes.data ?? []) as Array<{
     id: string;
@@ -247,5 +281,18 @@ export async function loadStaffBoardData(
     stationLastSeenAt,
     openAlerts,
     tables,
+    menuCategories: (categoriesRes.data ?? []) as StaffMenuCategoryDTO[],
+    menuItems: ((menuItemsRes.data ?? []) as Array<Record<string, unknown>>).map(
+      (m) => ({
+        id: String(m.id),
+        category_id: String(m.category_id),
+        veg: m.veg !== false,
+        name_en: String(m.name_en),
+        price_paise: Number(m.price_paise ?? 0),
+        variants: Array.isArray(m.variants)
+          ? (m.variants as Array<{ name_en: string; price_paise: number }>)
+          : [],
+      }),
+    ),
   };
 }

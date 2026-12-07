@@ -653,7 +653,7 @@ export function GuestApp({
                     );
                     const who =
                       item.added_by === "waiter"
-                        ? dict.waiterDefaultName
+                        ? `${dict.waiterDefaultName}${item.added_by_name ? ` (${item.added_by_name})` : ""}`
                         : item.guest_name || dict.guestDefaultName;
                     return (
                       <div
@@ -890,6 +890,12 @@ export function GuestApp({
                       <span>
                         {item.qty}× {item.name_snapshot}
                         {item.variant ? ` (${item.variant})` : ""}
+                        {item.added_by === "waiter" && (
+                          <span className="ml-1.5 text-[11px] font-medium text-amber-800">
+                            · {dict.addedByPrefix}{" "}
+                            {item.added_by_name || dict.waiterDefaultName}
+                          </span>
+                        )}
                       </span>
                       <span className="font-semibold">
                         {formatRupeesFromPaise(

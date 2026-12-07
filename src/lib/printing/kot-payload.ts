@@ -55,6 +55,7 @@ export function buildKotPayload(params: {
   });
 
   return {
+    jobType: "kot",
     restaurantName: params.restaurantName,
     tableNumber: params.tableNumber,
     tableLabel: params.tableLabel,
@@ -63,6 +64,52 @@ export function buildKotPayload(params: {
     isReprint: params.isReprint,
     waiterName: params.waiterName ?? null,
     items: mappedItems,
+  };
+}
+
+/**
+ * Builds a VOID kitchen ticket payload when an item is removed or reduced
+ * after its round was already confirmed/printed.
+ */
+export function buildVoidKotPayload(params: {
+  restaurantName: string;
+  tableNumber: number;
+  tableLabel: string;
+  roundNo: number;
+  isReprint: boolean;
+  waiterName?: string | null;
+  reason: string;
+  createdAt?: string;
+  item: {
+    name: string;
+    nameHi?: string | null;
+    qtyRemoved: number;
+    variant: string | null;
+    veg: boolean;
+  };
+}): KotTicketPayload {
+  return {
+    jobType: "void",
+    voidReason: params.reason,
+    restaurantName: params.restaurantName,
+    tableNumber: params.tableNumber,
+    tableLabel: params.tableLabel,
+    roundNo: params.roundNo,
+    createdAt: params.createdAt ?? new Date().toISOString(),
+    isReprint: params.isReprint,
+    waiterName: params.waiterName ?? null,
+    items: [
+      {
+        name: params.item.name,
+        nameHi: params.item.nameHi ?? null,
+        qty: params.item.qtyRemoved,
+        variant: params.item.variant,
+        veg: params.item.veg,
+        addons: [],
+        quickRequests: [],
+        notes: null,
+      },
+    ],
   };
 }
 

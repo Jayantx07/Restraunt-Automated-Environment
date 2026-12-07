@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { OfflineBanner } from "@/components/OfflineBanner";
-import type { StaffBoardBootstrap, StaffTableDTO } from "@/lib/staff-board";
+import type {
+  StaffBoardBootstrap,
+  StaffMenuItemDTO,
+  StaffTableDTO,
+} from "@/lib/staff-board";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 interface StaffAppProps {
@@ -15,6 +19,18 @@ export function StaffApp({ initialData }: StaffAppProps) {
   const [data, setData] = useState<StaffBoardBootstrap>(initialData);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [orderTable, setOrderTable] = useState<StaffTableDTO | null>(null);
+  const [orderVegOnly, setOrderVegOnly] = useState(false);
+  const [orderSearch, setOrderSearch] = useState("");
+  const [draftLines, setDraftLines] = useState<
+    Array<{
+      menuItemId: string;
+      name: string;
+      qty: number;
+      variant: string | null;
+      notes: string;
+    }>
+  >([]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -445,6 +461,22 @@ export function StaffApp({ initialData }: StaffAppProps) {
                   Clear Table
                 </button>
               )}
+
+              {table.state !== "paid" && table.state !== "bill_requested" && (
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={() => {
+                    setOrderTable(table);
+                    setOrderVegOnly(false);
+                    setOrderSearch("");
+                    setDraftLines([]);
+                  }}
+                  className="min-h-10 rounded-xl border border-amber-300 bg-amber-50 px-3.5 text-xs font-bold text-amber-900"
+                >
+                  + Add / Repeat Order
+                </button>
+              )}
             </div>
 
             {/* Rounds & KOT Print Job Status */}
@@ -554,11 +586,298 @@ export function StaffApp({ initialData }: StaffAppProps) {
         })}
       </main>
 
+      {orderTable && (
+        <WaiterOrderModal
+          table={orderTable}
+          menuItems={data.menuItems}
+          vegOnly={orderVegOnly}
+          onToggleVeg={() => setOrderVegOnly((v) => !v)}
+          search={orderSearch}
+          onSearchChange={setOrderSearch}
+          draftLines={draftLines}
+          setDraftLines={setDraftLines}
+          busy={busyKey === `order:${orderTable.id}`}
+          onClose={() => setOrderTable(null)}
+          onConfirm={async () => {
+            if (draftLines.length === 0) return;
+            setBusyKey(`order:${orderTable.id}`);
+            try {
+              const res = await fetch(`/api/staff/tables/${orderTable.id}/order`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  items: draftLines.map((l) => ({
+                    menuItemId: l.menuItemId,
+                    qty: l.qty,
+                    variant: l.variant,
+                    notes: l.notes.trim() || null,
+                  })),
+                }),
+              });
+              const body = (await res.json().catch(() => ({}))) as { error?: string };
+              if (!res.ok) {
+                showToast(body.error ?? "Could not confirm order.");
+                return;
+              }
+              showToast(`Table ${orderTable.table_number} round confirmed & KOT queued.`);
+              setOrderTable(null);
+              await refreshBoard();
+            } finally {
+              setBusyKey(null);
+            }
+          }}
+        />
+      )}
+
       {toast && (
         <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full bg-stone-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
           {toast}
         </div>
       )}
+    </div>
+  );
+}
+
+interface WaiterDraftLine {
+  menuItemId: string;
+  name: string;
+  qty: number;
+  variant: string | null;
+  notes: string;
+}
+
+function WaiterOrderModal({
+  table,
+  menuItems,
+  vegOnly,
+  onToggleVeg,
+  search,
+  onSearchChange,
+  draftLines,
+  setDraftLines,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  table: StaffTableDTO;
+  menuItems: StaffMenuItemDTO[];
+  vegOnly: boolean;
+  onToggleVeg: () => void;
+  search: string;
+  onSearchChange: (v: string) => void;
+  draftLines: WaiterDraftLine[];
+  setDraftLines: React.Dispatch<React.SetStateAction<WaiterDraftLine[]>>;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const [selectedVariants, setSelectedVariants] = useState<
+    Record<string, string>
+  >({});
+
+  const filtered = menuItems.filter((m) => {
+    if (vegOnly && !m.veg) return false;
+    if (
+      search.trim().length > 0 &&
+      !m.name_en.toLowerCase().includes(search.trim().toLowerCase())
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const addDish = (item: StaffMenuItemDTO) => {
+    const variant =
+      item.variants.length > 0
+        ? (selectedVariants[item.id] ?? item.variants[0]?.name_en ?? null)
+        : null;
+
+    setDraftLines((prev) => {
+      const idx = prev.findIndex(
+        (l) => l.menuItemId === item.id && l.variant === variant,
+      );
+      if (idx >= 0) {
+        return prev.map((l, i) => (i === idx ? { ...l, qty: l.qty + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          menuItemId: item.id,
+          name: item.name_en,
+          qty: 1,
+          variant,
+          notes: "",
+        },
+      ];
+    });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-stone-950/50 sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Order for Table ${table.table_number}`}
+    >
+      <div className="flex max-h-[90vh] w-full max-w-lg flex-col rounded-t-3xl bg-white p-4 shadow-xl sm:rounded-3xl">
+        <div className="flex items-center justify-between gap-2 border-b border-stone-100 pb-3">
+          <div>
+            <h3 className="text-base font-bold text-stone-900">
+              Table {table.table_number} · Add / Repeat Order
+            </h3>
+            <p className="text-xs text-stone-500">
+              Dishes added here confirm directly to kitchen &amp; print KOT.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-9 rounded-lg border border-stone-200 px-3 text-xs font-semibold text-stone-700"
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search dish (e.g. Butter Naan)..."
+            className="min-h-10 flex-1 rounded-xl border border-stone-300 px-3 text-sm"
+          />
+          <button
+            type="button"
+            onClick={onToggleVeg}
+            className={`min-h-10 rounded-xl border px-3 text-xs font-bold ${
+              vegOnly
+                ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                : "border-stone-300 bg-white text-stone-700"
+            }`}
+          >
+            Veg only
+          </button>
+        </div>
+
+        <div className="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
+          {filtered.map((item) => (
+            <div
+              key={item.id}
+              className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 px-3 py-2"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-stone-900">
+                  <span
+                    className={`mr-1.5 inline-block h-2 w-2 rounded-full ${
+                      item.veg ? "bg-emerald-600" : "bg-red-600"
+                    }`}
+                  />
+                  {item.name_en}
+                </p>
+                {item.variants.length > 0 && (
+                  <select
+                    value={
+                      selectedVariants[item.id] ??
+                      item.variants[0]?.name_en ??
+                      ""
+                    }
+                    onChange={(e) =>
+                      setSelectedVariants((prev) => ({
+                        ...prev,
+                        [item.id]: e.target.value,
+                      }))
+                    }
+                    className="mt-1 rounded-lg border border-stone-200 bg-stone-50 px-2 py-0.5 text-xs"
+                  >
+                    {item.variants.map((v) => (
+                      <option key={v.name_en} value={v.name_en}>
+                        {v.name_en}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => addDish(item)}
+                className="min-h-9 shrink-0 rounded-lg bg-amber-700 px-3 text-xs font-bold text-white"
+              >
+                + Add
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {draftLines.length > 0 && (
+          <div className="mt-3 max-h-40 space-y-2 overflow-y-auto border-t border-stone-200 pt-3">
+            {draftLines.map((line, idx) => (
+              <div
+                key={`${line.menuItemId}-${line.variant ?? "std"}`}
+                className="space-y-1 rounded-xl bg-stone-50 p-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-stone-900">
+                    {line.qty}× {line.name}
+                    {line.variant ? ` (${line.variant})` : ""}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftLines((prev) =>
+                          prev
+                            .map((l, i) =>
+                              i === idx ? { ...l, qty: l.qty - 1 } : l,
+                            )
+                            .filter((l) => l.qty > 0),
+                        )
+                      }
+                      className="h-7 w-7 rounded-md border border-stone-300 bg-white text-xs font-bold"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftLines((prev) =>
+                          prev.map((l, i) =>
+                            i === idx ? { ...l, qty: l.qty + 1 } : l,
+                          ),
+                        )
+                      }
+                      className="h-7 w-7 rounded-md border border-stone-300 bg-white text-xs font-bold"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={line.notes}
+                  onChange={(e) =>
+                    setDraftLines((prev) =>
+                      prev.map((l, i) =>
+                        i === idx ? { ...l, notes: e.target.value } : l,
+                      ),
+                    )
+                  }
+                  placeholder="Kitchen note (optional)"
+                  className="w-full rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        <button
+          type="button"
+          disabled={draftLines.length === 0 || busy}
+          onClick={() => void onConfirm()}
+          className="mt-3 min-h-11 w-full rounded-xl bg-amber-700 text-sm font-bold text-white disabled:bg-stone-300 disabled:text-stone-600"
+        >
+          {busy ? "Confirming..." : "Confirm Round & Print KOT"}
+        </button>
+      </div>
     </div>
   );
 }

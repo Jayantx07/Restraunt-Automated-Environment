@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildKotPayload,
+  buildVoidKotPayload,
   isStationOffline,
   STATION_OFFLINE_THRESHOLD_MS,
 } from "@/lib/printing/kot-payload";
@@ -53,6 +54,42 @@ describe("KOT payload & station offline helpers", () => {
     const json = JSON.stringify(ticket);
     expect(json).not.toContain("price");
     expect(json).not.toContain("paise");
+  });
+
+  it("builds a VOID ticket payload with table, round, item, qtyRemoved, and reason", () => {
+    const voidTicket = buildVoidKotPayload({
+      restaurantName: "Marigold & Mint",
+      tableNumber: 2,
+      tableLabel: "Table 2",
+      roundNo: 1,
+      isReprint: false,
+      waiterName: "Aarav Sharma",
+      reason: "Guest changed mind",
+      createdAt: "2026-12-07T09:10:00.000Z",
+      item: {
+        name: "Butter Naan",
+        qtyRemoved: 2,
+        variant: null,
+        veg: true,
+      },
+    });
+
+    expect(voidTicket.jobType).toBe("void");
+    expect(voidTicket.voidReason).toBe("Guest changed mind");
+    expect(voidTicket.tableNumber).toBe(2);
+    expect(voidTicket.roundNo).toBe(1);
+    expect(voidTicket.items).toEqual([
+      {
+        name: "Butter Naan",
+        nameHi: null,
+        qty: 2,
+        variant: null,
+        veg: true,
+        addons: [],
+        quickRequests: [],
+        notes: null,
+      },
+    ]);
   });
 
   it("detects when the print station is offline", () => {

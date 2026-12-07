@@ -10,6 +10,8 @@ export interface KotTicketItem {
 }
 
 export interface KotTicketPayload {
+  jobType?: "kot" | "void";
+  voidReason?: string | null;
   restaurantName: string;
   tableNumber: number;
   tableLabel: string;

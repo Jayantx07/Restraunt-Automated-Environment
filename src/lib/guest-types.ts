@@ -73,6 +73,7 @@ export interface OrderItemDTO {
   quick_requests: string[];
   notes: string | null;
   added_by: "guest" | "waiter";
+  added_by_name?: string | null;
   guest_name: string | null;
   created_at: string;
 }

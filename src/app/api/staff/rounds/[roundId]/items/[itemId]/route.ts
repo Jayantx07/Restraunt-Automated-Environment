@@ -6,6 +6,7 @@ import {
 } from "@/domain/table-state";
 import { appendAuditLog } from "@/lib/guest-session";
 import { jsonError } from "@/lib/http";
+import { createVoidPrintJob } from "@/lib/printing/kot-service";
 import { requireStaffApiContext } from "@/lib/staff-auth";
 
 export async function PATCH(
@@ -41,7 +42,7 @@ export async function PATCH(
 
   const { data: item } = await auth.supabase
     .from("order_items")
-    .select("id, name_snapshot, qty")
+    .select("id, name_snapshot, qty, variant, menu_items(veg, name_hi)")
     .eq("id", itemId)
     .eq("round_id", roundId)
     .eq("restaurant_id", auth.session.restaurantId)
@@ -51,10 +52,11 @@ export async function PATCH(
     return jsonError("Order item not found.", 404);
   }
 
+  const isPostPrint = requiresRemovalReason(round.status as OrderRoundStatus);
   const isReducing = parsed.data.newQty < Number(item.qty);
   if (
     isReducing &&
-    requiresRemovalReason(round.status as OrderRoundStatus) &&
+    isPostPrint &&
     (!parsed.data.reason || parsed.data.reason.trim().length < 2)
   ) {
     return jsonError(
@@ -75,6 +77,42 @@ export async function PATCH(
       .update({ qty: parsed.data.newQty })
       .eq("id", itemId)
       .eq("restaurant_id", auth.session.restaurantId);
+  }
+
+  if (isReducing && isPostPrint) {
+    const { data: sessRow } = await auth.supabase
+      .from("table_sessions")
+      .select("dining_tables(table_number, label)")
+      .eq("id", round.session_id)
+      .eq("restaurant_id", auth.session.restaurantId)
+      .maybeSingle();
+
+    const rawTable = sessRow?.dining_tables;
+    const tableMeta = Array.isArray(rawTable) ? rawTable[0] : rawTable;
+    const rawMenu = item.menu_items;
+    const menuMeta = Array.isArray(rawMenu) ? rawMenu[0] : rawMenu;
+
+    await createVoidPrintJob(auth.supabase, {
+      restaurantId: auth.session.restaurantId,
+      restaurantName: auth.session.restaurantName,
+      sessionId: round.session_id,
+      roundId,
+      tableNumber: Number(tableMeta?.table_number ?? 0),
+      tableLabel: String(
+        tableMeta?.label ?? `Table ${tableMeta?.table_number ?? ""}`,
+      ),
+      roundNo: Number(round.round_no),
+      isReprint: false,
+      waiterName: auth.session.name,
+      reason: parsed.data.reason?.trim() ?? "",
+      item: {
+        name: item.name_snapshot,
+        nameHi: menuMeta?.name_hi ?? null,
+        qtyRemoved: Number(item.qty) - parsed.data.newQty,
+        variant: item.variant ?? null,
+        veg: menuMeta?.veg !== false,
+      },
+    });
   }
 
   await appendAuditLog(auth.supabase, {

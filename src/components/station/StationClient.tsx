@@ -303,11 +303,18 @@ export function StationClient({
                             ? "Sent Manually"
                             : job.status}
                         </span>
-                        {job.is_reprint && (
-                          <span className="rounded-md bg-stone-900 px-2 py-0.5 text-[10px] font-bold text-white">
-                            REPRINT
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {job.payload?.jobType === "void" && (
+                            <span className="rounded-md bg-red-700 px-2 py-0.5 text-[10px] font-bold text-white">
+                              VOID
+                            </span>
+                          )}
+                          {job.is_reprint && (
+                            <span className="rounded-md bg-stone-900 px-2 py-0.5 text-[10px] font-bold text-white">
+                              REPRINT
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <KotTicketView ticket={job.payload} />

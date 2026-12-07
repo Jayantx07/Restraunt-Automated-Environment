@@ -346,12 +346,41 @@ export async function loadGuestBootstrap(
     const { data: fetchedItems } = await supabase
       .from("order_items")
       .select(
-        "id, round_id, menu_item_id, name_snapshot, price_paise_snapshot, addons_paise_snapshot, addons_snapshot, qty, variant, quick_requests, notes, added_by, guest_name, created_at",
+        "id, round_id, menu_item_id, name_snapshot, price_paise_snapshot, addons_paise_snapshot, addons_snapshot, qty, variant, quick_requests, notes, added_by, guest_name, created_at, staff:staff_id(name)",
       )
       .eq("restaurant_id", ctx.restaurant.id)
       .in("round_id", roundIds)
       .order("created_at", { ascending: true });
-    itemRows = (fetchedItems ?? []) as OrderItemDTO[];
+    itemRows = ((fetchedItems ?? []) as Array<Record<string, unknown>>).map(
+      (row) => {
+        const staffMeta = Array.isArray(row.staff) ? row.staff[0] : row.staff;
+        const staffName =
+          staffMeta && typeof (staffMeta as { name?: unknown }).name === "string"
+            ? String((staffMeta as { name: string }).name)
+            : null;
+        return {
+          id: String(row.id),
+          round_id: String(row.round_id),
+          menu_item_id: String(row.menu_item_id),
+          name_snapshot: String(row.name_snapshot),
+          price_paise_snapshot: Number(row.price_paise_snapshot ?? 0),
+          addons_paise_snapshot: Number(row.addons_paise_snapshot ?? 0),
+          addons_snapshot: Array.isArray(row.addons_snapshot)
+            ? (row.addons_snapshot as OrderItemDTO["addons_snapshot"])
+            : [],
+          qty: Number(row.qty ?? 1),
+          variant: row.variant ? String(row.variant) : null,
+          quick_requests: Array.isArray(row.quick_requests)
+            ? (row.quick_requests as string[])
+            : [],
+          notes: row.notes ? String(row.notes) : null,
+          added_by: row.added_by === "waiter" ? "waiter" : "guest",
+          added_by_name: staffName,
+          guest_name: row.guest_name ? String(row.guest_name) : null,
+          created_at: String(row.created_at),
+        };
+      },
+    );
   }
 
   const rounds: OrderRoundDTO[] = roundRows.map((r) => ({

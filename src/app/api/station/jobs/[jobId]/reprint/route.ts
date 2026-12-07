@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { appendAuditLog } from "@/lib/guest-session";
 import { jsonError } from "@/lib/http";
-import { createPrintJobForRound } from "@/lib/printing/kot-service";
+import { reprintExistingPrintJob } from "@/lib/printing/kot-service";
+import type { KotTicketPayload } from "@/lib/printing/printer-driver";
 import { requireStaffApiContext } from "@/lib/staff-auth";
 
 export async function POST(
@@ -23,22 +24,15 @@ export async function POST(
     return jsonError("Print job not found.", 404);
   }
 
-  const payload = (job.payload ?? {}) as {
-    tableNumber?: number;
-    tableLabel?: string;
-    roundNo?: number;
-  };
+  const payload = (job.payload ?? {}) as KotTicketPayload;
 
-  const created = await createPrintJobForRound(auth.supabase, {
+  const created = await reprintExistingPrintJob(auth.supabase, {
     restaurantId: auth.session.restaurantId,
     restaurantName: auth.session.restaurantName,
     sessionId: job.session_id,
     roundId: job.round_id,
-    tableNumber: Number(payload.tableNumber ?? 0),
-    tableLabel: String(payload.tableLabel ?? `Table ${payload.tableNumber ?? ""}`),
-    roundNo: Number(payload.roundNo ?? 1),
-    isReprint: true,
     waiterName: auth.session.name,
+    originalPayload: payload,
   });
 
   if (!created) {
