@@ -1,7 +1,11 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { formatRupeesFromPaise } from "@/domain/money";
 
 export default function HomePage() {
+  if (process.env.NODE_ENV !== "development") {
+    notFound();
+  }
   const sampleTotal = formatRupeesFromPaise(123456700);
 
   return (

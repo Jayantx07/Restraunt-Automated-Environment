@@ -45,6 +45,17 @@ export async function POST(request: NextRequest) {
   });
 
   if (pinErr) {
+    await auth.supabase
+      .from("staff")
+      .delete()
+      .eq("id", created.id)
+      .eq("restaurant_id", auth.session.restaurantId);
+    if (pinErr.code === "23505") {
+      return jsonError(
+        "That 4-digit PIN is already used by another staff member.",
+        409,
+      );
+    }
     return jsonError(
       "Waiter created, but PIN hashing failed. Run migration 0002_admin_enhancements.sql.",
       500,

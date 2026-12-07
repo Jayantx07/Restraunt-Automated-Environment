@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { checkRateLimit, clearRateLimitBuckets } from "@/lib/rate-limit";
+import {
+  checkLockout,
+  checkRateLimit,
+  clearFailures,
+  clearRateLimitBuckets,
+  isSeededDemoPinBlocked,
+  recordFailure,
+} from "@/lib/rate-limit";
 
 describe("checkRateLimit", () => {
   beforeEach(() => {
@@ -20,5 +27,30 @@ describe("checkRateLimit", () => {
     expect(checkRateLimit(key, 1, 10_000, 1000).allowed).toBe(true);
     expect(checkRateLimit(key, 1, 10_000, 5000).allowed).toBe(false);
     expect(checkRateLimit(key, 1, 10_000, 12_000).allowed).toBe(true);
+  });
+
+  it("locks out per restaurant and IP after repeated failures and clears on success", () => {
+    const key = "staff-login-fail:marigold-jaipur:10.0.0.1";
+    const otherKey = "staff-login-fail:other-bistro:10.0.0.1";
+    for (let i = 0; i < 5; i += 1) {
+      recordFailure(key, 300_000, 1000 + i * 100);
+    }
+    expect(checkLockout(key, 5, 300_000, 2000).allowed).toBe(false);
+    expect(checkLockout(otherKey, 5, 300_000, 2000).allowed).toBe(true);
+
+    clearFailures(key);
+    expect(checkLockout(key, 5, 300_000, 2000).allowed).toBe(true);
+  });
+
+  it("blocks seeded demo PINs outside development", () => {
+    expect(isSeededDemoPinBlocked("marigold-jaipur", "1111", "development")).toBe(
+      false,
+    );
+    expect(isSeededDemoPinBlocked("marigold-jaipur", "1111", "production")).toBe(
+      true,
+    );
+    expect(isSeededDemoPinBlocked("custom-rest", "1111", "production")).toBe(
+      false,
+    );
   });
 });

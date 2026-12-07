@@ -69,6 +69,12 @@ export async function PATCH(
       p_pin: parsed.data.pin,
     });
     if (pinErr) {
+      if (pinErr.code === "23505") {
+        return jsonError(
+          "That 4-digit PIN is already used by another staff member.",
+          409,
+        );
+      }
       return jsonError(
         "Could not reset PIN. Ensure migration 0002_admin_enhancements.sql is applied.",
         500,

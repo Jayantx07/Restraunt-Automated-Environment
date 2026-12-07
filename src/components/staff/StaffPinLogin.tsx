@@ -3,6 +3,8 @@
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
+const REMEMBERED_SLUG_KEY = "smart_dining_staff_restaurant_slug";
+
 interface StaffPinLoginProps {
   title: string;
   subtitle: string;
@@ -15,9 +17,19 @@ export function StaffPinLogin({
   showDemoHint,
 }: StaffPinLoginProps) {
   const router = useRouter();
-  const [restaurantSlug, setRestaurantSlug] = useState(
-    showDemoHint ? "marigold-jaipur" : "",
-  );
+  const [restaurantSlug, setRestaurantSlug] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(REMEMBERED_SLUG_KEY);
+        if (saved && saved.trim().length > 0) {
+          return saved.trim();
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return showDemoHint ? "marigold-jaipur" : "";
+  });
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -41,6 +53,14 @@ export function StaffPinLogin({
         setError(data.error ?? "Login failed.");
         setLoading(false);
         return;
+      }
+      try {
+        window.localStorage.setItem(
+          REMEMBERED_SLUG_KEY,
+          restaurantSlug.trim(),
+        );
+      } catch {
+        // Ignore storage errors
       }
       router.refresh();
     } catch {
