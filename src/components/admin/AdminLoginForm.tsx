@@ -28,16 +28,16 @@ export function AdminLoginForm({ showDemoHint }: AdminLoginFormProps) {
         body: JSON.stringify({ email, password }),
       });
 
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setError(data.error ?? "Login failed.");
-        setLoading(false);
+        setError(data.error ?? `Login failed (${res.status}).`);
         return;
       }
 
       router.refresh();
     } catch {
       setError("Network error. Please try again.");
+    } finally {
       setLoading(false);
     }
   }

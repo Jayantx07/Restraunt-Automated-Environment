@@ -122,7 +122,8 @@ export async function loadStaffBoardData(
       .from("table_sessions")
       .select("id, table_id, state, table_pin, started_at")
       .eq("restaurant_id", restaurantId)
-      .is("closed_at", null),
+      .is("closed_at", null)
+      .order("started_at", { ascending: true }),
     supabase
       .from("staff_alerts")
       .select("id, table_id, type, claimed_by_staff_id, created_at")

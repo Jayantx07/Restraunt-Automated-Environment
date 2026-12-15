@@ -86,6 +86,16 @@ export function StaffApp({ initialData }: StaffAppProps) {
             },
             () => void refreshBoard(),
           )
+          .on(
+            "postgres_changes",
+            {
+              event: "*",
+              schema: "public",
+              table: "staff_alerts",
+              filter: `restaurant_id=eq.${restId}`,
+            },
+            () => void refreshBoard(),
+          )
           .subscribe()
       : null;
 
@@ -110,6 +120,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
       | "mark_served"
       | "mark_paid"
       | "clear_table",
+    options?: { closeAfterPaid?: boolean },
   ) {
     let reason: string | undefined;
     let confirmUnservedPaid = false;
@@ -133,7 +144,11 @@ export function StaffApp({ initialData }: StaffAppProps) {
       confirmUnservedPaid = true;
     }
 
-    setBusyKey(`${table.id}:${action}`);
+    setBusyKey(
+      options?.closeAfterPaid
+        ? `${table.id}:mark_paid_close`
+        : `${table.id}:${action}`,
+    );
     try {
       const res = await fetch(`/api/staff/tables/${table.id}/action`, {
         method: "POST",
@@ -142,6 +157,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
           action,
           ...(reason ? { reason } : {}),
           ...(confirmUnservedPaid ? { confirmUnservedPaid: true } : {}),
+          ...(options?.closeAfterPaid ? { closeAfterPaid: true } : {}),
         }),
       });
       const body = (await res.json()) as { error?: string };
@@ -154,7 +170,9 @@ export function StaffApp({ initialData }: StaffAppProps) {
           ? `Table ${table.table_number} confirmed & KOT queued.`
           : action === "cancel_pending"
             ? `Table ${table.table_number} pending order cancelled.`
-            : `Table ${table.table_number} updated.`,
+            : options?.closeAfterPaid || action === "clear_table"
+              ? `Table ${table.table_number} closed & ready for next guests.`
+              : `Table ${table.table_number} updated.`,
       );
       await refreshBoard();
     } finally {
@@ -439,26 +457,45 @@ export function StaffApp({ initialData }: StaffAppProps) {
                 </button>
               )}
 
-              {(table.state === "served" ||
+              {(table.state === "in_kitchen" ||
+                table.state === "served" ||
                 table.state === "bill_requested") && (
-                <button
-                  type="button"
-                  disabled={busyKey !== null}
-                  onClick={() => void handleTableAction(table, "mark_paid")}
-                  className="min-h-10 rounded-xl bg-stone-900 px-3.5 text-xs font-bold text-white"
-                >
-                  Mark Paid
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => void handleTableAction(table, "mark_paid")}
+                    className="min-h-10 rounded-xl bg-stone-900 px-3.5 text-xs font-bold text-white"
+                  >
+                    Mark Paid
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() =>
+                      void handleTableAction(table, "mark_paid", {
+                        closeAfterPaid: true,
+                      })
+                    }
+                    className="min-h-10 rounded-xl bg-emerald-700 px-3.5 text-xs font-bold text-white"
+                  >
+                    Paid &amp; Close Table
+                  </button>
+                </>
               )}
 
-              {table.state === "paid" && (
+              {(table.state === "paid" ||
+                table.state === "seated" ||
+                table.state === "scanned") && (
                 <button
                   type="button"
                   disabled={busyKey !== null}
                   onClick={() => void handleTableAction(table, "clear_table")}
                   className="min-h-10 rounded-xl border border-stone-300 bg-white px-3.5 text-xs font-bold text-stone-800"
                 >
-                  Clear Table
+                  {table.state === "paid"
+                    ? "Clear Table (End Session)"
+                    : "Clear Table"}
                 </button>
               )}
 

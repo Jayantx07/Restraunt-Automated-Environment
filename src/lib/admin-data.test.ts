@@ -38,4 +38,18 @@ describe("Admin Live Board, Today, and Tables checks (Item 8)", () => {
     expect(tablesTab).toContain("/api/admin/tables");
     expect(tablesTab).toContain('method: "DELETE"');
   });
+
+  it("defaults require_table_pin to false in guest-session and admin-data", () => {
+    const guestSession = fs.readFileSync(
+      path.join(process.cwd(), "src/lib/guest-session.ts"),
+      "utf8",
+    );
+    expect(guestSession).toContain("settings?.require_table_pin ?? false");
+
+    const adminData = fs.readFileSync(
+      path.join(process.cwd(), "src/lib/admin-data.ts"),
+      "utf8",
+    );
+    expect(adminData).toContain("settingsRes.data?.require_table_pin ?? false");
+  });
 });

@@ -48,6 +48,12 @@ describe("transitionTableState", () => {
     expect(transitionTableState("served", "in_kitchen", "waiter").ok).toBe(true);
   });
 
+  it("allows waiter/admin to mark paid directly from in_kitchen", () => {
+    expect(transitionTableState("in_kitchen", "paid", "waiter").ok).toBe(true);
+    expect(transitionTableState("in_kitchen", "paid", "admin").ok).toBe(true);
+    expect(transitionTableState("in_kitchen", "paid", "guest").ok).toBe(false);
+  });
+
   it("rejects no-op transitions and invalid jumps", () => {
     expect(transitionTableState("empty", "empty", "guest").ok).toBe(false);
     expect(transitionTableState("empty", "paid", "admin").ok).toBe(false);

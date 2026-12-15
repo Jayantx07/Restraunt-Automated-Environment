@@ -8,7 +8,7 @@ create or replace function public.set_staff_pin(
 returns boolean
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, extensions
 as $$
 begin
   if exists (

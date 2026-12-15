@@ -23,6 +23,7 @@ const actionSchema = z.object({
   ]),
   reason: z.string().trim().max(200).optional(),
   confirmUnservedPaid: z.boolean().optional(),
+  closeAfterPaid: z.boolean().optional(),
 });
 
 const ACTION_TARGET_STATE: Record<
@@ -210,15 +211,35 @@ export async function POST(
     }
     activeSessionId = created.id;
   } else if (activeSessionId) {
+    const shouldCloseNow =
+      targetState === "empty" ||
+      (parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid === true);
+    // Preserve state='paid' when closing a paid session so Today's Sales continues to count it.
+    const nextDbState =
+      targetState === "empty" && currentState === "paid"
+        ? "paid"
+        : transition.nextState;
+
     await auth.supabase
       .from("table_sessions")
       .update({
-        state: transition.nextState,
+        state: nextDbState,
         ...(targetState === "seated" ? { seated_by: auth.session.staffId } : {}),
-        ...(targetState === "empty" ? { closed_at: nowIso } : {}),
+        ...(shouldCloseNow ? { closed_at: nowIso } : {}),
       })
       .eq("id", activeSessionId)
       .eq("restaurant_id", auth.session.restaurantId);
+
+    if (shouldCloseNow) {
+      // Close any other dangling open sessions on this table so a fresh QR scan starts clean.
+      await auth.supabase
+        .from("table_sessions")
+        .update({ closed_at: nowIso })
+        .eq("restaurant_id", auth.session.restaurantId)
+        .eq("table_id", tableId)
+        .is("closed_at", null)
+        .neq("id", activeSessionId);
+    }
   }
 
   if (parsed.data.action === "confirm_order" && activeSessionId) {
@@ -261,24 +282,34 @@ export async function POST(
 
   // Resolve open alerts when relevant action is taken
   if (activeSessionId) {
-    const resolveTypes =
-      parsed.data.action === "seat_confirm"
-        ? ["scan"]
-        : parsed.data.action === "confirm_order"
-          ? ["order_pending"]
-          : parsed.data.action === "mark_paid" ||
-              parsed.data.action === "clear_table"
-            ? ["scan", "order_pending", "ring", "bill_requested"]
-            : [];
+    const shouldCloseTableAlerts =
+      parsed.data.action === "mark_paid" || parsed.data.action === "clear_table";
 
-    if (resolveTypes.length > 0) {
+    if (shouldCloseTableAlerts) {
       await auth.supabase
         .from("staff_alerts")
         .update({ resolved_at: nowIso })
         .eq("restaurant_id", auth.session.restaurantId)
-        .eq("session_id", activeSessionId)
-        .in("type", resolveTypes)
+        .eq("table_id", tableId)
+        .in("type", ["scan", "order_pending", "ring", "bill_requested"])
         .is("resolved_at", null);
+    } else {
+      const resolveTypes =
+        parsed.data.action === "seat_confirm"
+          ? ["scan"]
+          : parsed.data.action === "confirm_order"
+            ? ["order_pending"]
+            : [];
+
+      if (resolveTypes.length > 0) {
+        await auth.supabase
+          .from("staff_alerts")
+          .update({ resolved_at: nowIso })
+          .eq("restaurant_id", auth.session.restaurantId)
+          .eq("session_id", activeSessionId)
+          .in("type", resolveTypes)
+          .is("resolved_at", null);
+      }
     }
   }
 
@@ -300,8 +331,19 @@ export async function POST(
       fromState: currentState,
       toState: transition.nextState,
       ...(unservedRoundsAtPayment ? { unservedRoundsAtPayment: true } : {}),
+      ...(parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid
+        ? { closedAfterPaid: true }
+        : {}),
     },
   });
 
-  return NextResponse.json({ ok: true, state: transition.nextState });
+  const closedSession =
+    targetState === "empty" ||
+    (parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid === true);
+
+  return NextResponse.json({
+    ok: true,
+    state: closedSession ? "empty" : transition.nextState,
+    closed: closedSession,
+  });
 }

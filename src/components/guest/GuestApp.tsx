@@ -110,10 +110,16 @@ export function GuestApp({
     };
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshState();
+      }
+    }, 4000);
 
     return () => {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.clearInterval(pollTimer);
       source?.close();
     };
   }, [baseApi, data.realtimeToken, data.session.id, refreshState]);

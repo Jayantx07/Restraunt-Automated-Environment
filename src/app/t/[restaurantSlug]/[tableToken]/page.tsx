@@ -58,7 +58,6 @@ async function GuestTableLoader({
   }
 
   const devWaiterControlsEnabled =
-    process.env.NODE_ENV !== "production" ||
     process.env.NEXT_PUBLIC_ENABLE_DEV_WAITER_CONTROLS === "true";
 
   return (

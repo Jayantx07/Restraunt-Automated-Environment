@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { AdminDashboard } from "@/components/admin/AdminDashboard";
 import { AdminLoginForm } from "@/components/admin/AdminLoginForm";
+import { RestaurantSetupForm } from "@/components/admin/RestaurantSetupForm";
 import { getAdminSessionFromCookies } from "@/lib/admin-auth";
 import { loadAdminDashboardData } from "@/lib/admin-data";
 import {
@@ -25,18 +26,26 @@ async function AdminPageLoader() {
     );
   }
 
-  const showDemoHint =
-    process.env.NODE_ENV !== "production" ||
-    process.env.NEXT_PUBLIC_ENABLE_DEV_WAITER_CONTROLS === "true";
-
-  const session = await getAdminSessionFromCookies();
-  if (!session) {
-    return <AdminLoginForm showDemoHint={showDemoHint} />;
-  }
+  const showDemoHint = process.env.NEXT_PUBLIC_SHOW_DEMO_HINTS === "true";
 
   const supabase = createSupabaseAdminClient();
   if (!supabase) {
     return null;
+  }
+
+  const session = await getAdminSessionFromCookies();
+  if (!session) {
+    const { count } = await supabase
+      .from("restaurants")
+      .select("id", { count: "exact", head: true });
+    if (
+      count === 0 &&
+      (process.env.NODE_ENV === "development" ||
+        process.env.NEXT_PUBLIC_ENABLE_DEV_WAITER_CONTROLS === "true")
+    ) {
+      return <RestaurantSetupForm />;
+    }
+    return <AdminLoginForm showDemoHint={showDemoHint} />;
   }
 
   const bootstrap = await loadAdminDashboardData(supabase, session);

@@ -64,6 +64,27 @@ export const adminLoginSchema = z.object({
   password: z.string().min(1, "Password is required").max(200),
 });
 
+export const restaurantSetupSchema = z.object({
+  restaurantName: z.string().trim().min(2, "Restaurant name is required").max(100),
+  restaurantSlug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+      "Restaurant code must use lowercase letters, numbers, and hyphens only",
+    )
+    .min(2)
+    .max(60),
+  city: z.string().trim().max(80).optional().default(""),
+  adminName: z.string().trim().min(2, "Admin name is required").max(80),
+  adminEmail: z.string().trim().email("Enter a valid admin email"),
+  adminPassword: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(200),
+});
+
 export const adminCategorySchema = z.object({
   nameEn: z.string().trim().min(1).max(80),
   nameHi: z.string().trim().max(80).nullable().optional(),

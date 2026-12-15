@@ -6,8 +6,6 @@ import {
 } from "@/lib/guest-session";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 
-export const dynamic = "force-dynamic";
-
 export async function GET(
   request: Request,
   context: { params: Promise<{ restaurantSlug: string; tableToken: string }> },

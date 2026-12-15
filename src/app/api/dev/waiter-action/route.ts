@@ -38,9 +38,7 @@ const ACTION_TARGET_STATE: Record<
  * Strictly gated by NODE_ENV !== 'production' or ENABLE_DEV_WAITER_CONTROLS=true.
  */
 export async function POST(request: NextRequest) {
-  const enabled =
-    process.env.NODE_ENV !== "production" ||
-    process.env.ENABLE_DEV_WAITER_CONTROLS === "true";
+  const enabled = process.env.ENABLE_DEV_WAITER_CONTROLS === "true";
 
   if (!enabled) {
     return jsonError("Dev waiter controls are disabled.", 403);
@@ -82,10 +80,15 @@ export async function POST(request: NextRequest) {
 
   const nowIso = new Date().toISOString();
 
+  const nextDbState =
+    targetState === "empty" && session.state === "paid"
+      ? "paid"
+      : transition.nextState;
+
   await supabase
     .from("table_sessions")
     .update({
-      state: transition.nextState,
+      state: nextDbState,
       ...(targetState === "empty" ? { closed_at: nowIso } : {}),
     })
     .eq("id", session.id)

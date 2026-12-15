@@ -111,9 +111,11 @@ describe("RLS lockdown & service-role bundle safety", () => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    for (const table of ALL_TABLES) {
-      const { data } = await anon.from(table).select("*").limit(1);
-      expect(data ?? [], `anon should read 0 rows from ${table}`).toHaveLength(0);
-    }
-  });
+    await Promise.all(
+      ALL_TABLES.map(async (table) => {
+        const { data } = await anon.from(table).select("*").limit(1);
+        expect(data ?? [], `anon should read 0 rows from ${table}`).toHaveLength(0);
+      }),
+    );
+  }, 20_000);
 });

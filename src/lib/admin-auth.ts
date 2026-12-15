@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { io } from "next/cache";
 import { cookies } from "next/headers";
 import type { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -88,6 +89,7 @@ export async function getAdminSessionFromCookies(): Promise<AdminSession | null>
   const cookieStore = await cookies();
   const raw = cookieStore.get(ADMIN_SESSION_COOKIE)?.value;
   if (!raw) return null;
+  await io();
   return verifyAdminSessionToken(raw);
 }
 

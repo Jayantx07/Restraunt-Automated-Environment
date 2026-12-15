@@ -128,6 +128,12 @@ const TRANSITION_RULES: readonly TransitionRule[] = [
     description: "Guest requests bill while kitchen finishes",
   },
   {
+    from: "in_kitchen",
+    to: "paid",
+    allowedActors: ["waiter", "admin"],
+    description: "Waiter or cashier marks table paid directly",
+  },
+  {
     from: "served",
     to: "order_pending",
     allowedActors: ["guest"],

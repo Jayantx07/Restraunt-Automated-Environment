@@ -22,7 +22,7 @@ async function StationLoader() {
     );
   }
 
-  const showDemoHint = process.env.NODE_ENV === "development";
+  const showDemoHint = process.env.NEXT_PUBLIC_SHOW_DEMO_HINTS === "true";
 
   const session = await getStaffSessionFromCookies();
   if (!session) {
