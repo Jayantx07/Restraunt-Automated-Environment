@@ -1,5 +1,6 @@
 import type { TableState } from "@/domain/table-state";
 import type { AlertType } from "@/domain/alerts";
+import type { KitchenMode } from "@/domain/schemas";
 import type { DishVariant } from "@/lib/guest-types";
 
 export interface AdminCategoryDTO {
@@ -124,6 +125,37 @@ export interface AdminTodayStatsDTO {
   ratingCount: number;
 }
 
+export interface AdminKitchenItemDTO {
+  id: string;
+  name_snapshot: string;
+  qty: number;
+  variant: string | null;
+  notes: string | null;
+  veg: boolean;
+  added_by: "guest" | "waiter";
+  staff_name: string | null;
+}
+
+export interface AdminKitchenRoundDTO {
+  id: string;
+  round_no: number;
+  status: "pending" | "confirmed" | "served" | "cancelled";
+  created_at: string;
+  confirmed_at: string | null;
+  waiter_name: string | null;
+  items: AdminKitchenItemDTO[];
+}
+
+export interface AdminKitchenTableDTO {
+  table_id: string;
+  table_number: number;
+  table_label: string;
+  session_id: string;
+  table_state: TableState;
+  waiter_name: string | null;
+  rounds: AdminKitchenRoundDTO[];
+}
+
 export interface AdminDashboardBootstrap {
   admin: {
     staffId: string;
@@ -142,12 +174,14 @@ export interface AdminDashboardBootstrap {
     alert_escalation_minutes: number;
     google_review_url: string;
     require_table_pin: boolean;
+    kitchen_mode: KitchenMode;
   };
   categories: AdminCategoryDTO[];
   menuItems: AdminMenuItemDTO[];
   addons: AdminAddonDTO[];
   offers: AdminOfferDTO[];
   tables: AdminTableBoardDTO[];
+  kitchenOrders: AdminKitchenTableDTO[];
   openAlerts: AdminOpenAlertDTO[];
   auditLogs: AdminAuditLogDTO[];
   staff: AdminStaffDTO[];

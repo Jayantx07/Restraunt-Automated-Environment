@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { OfflineBanner } from "@/components/OfflineBanner";
+import {
+  getQuickRefillCandidates,
+  type QuickRefillCandidate,
+} from "@/lib/quick-refill";
 import type {
   StaffBoardBootstrap,
   StaffMenuItemDTO,
@@ -233,6 +237,41 @@ export function StaffApp({ initialData }: StaffAppProps) {
     }
   }
 
+  async function handleQuickRefill(
+    table: StaffTableDTO,
+    candidate: QuickRefillCandidate,
+    qty: number,
+  ) {
+    setBusyKey(`refill:${table.id}:${candidate.menuItemId}:${qty}`);
+    try {
+      const res = await fetch(`/api/staff/tables/${table.id}/order`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "quick_refill",
+          items: [
+            {
+              menuItemId: candidate.menuItemId,
+              qty,
+              variant: candidate.variant,
+            },
+          ],
+        }),
+      });
+      const body = (await res.json()) as { error?: string; roundNo?: number };
+      if (!res.ok) {
+        showToast(body.error ?? "Could not add quick refill.");
+        return;
+      }
+      showToast(
+        `Added +${qty} ${candidate.name} (Round ${body.roundNo ?? ""}) to Kitchen.`,
+      );
+      await refreshBoard();
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function handleRemoveItem(
     roundId: string,
     roundStatus: string,
@@ -298,7 +337,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
       </header>
 
       <main className="mx-auto max-w-md space-y-4 px-4 py-4">
-        {data.stationOffline && (
+        {data.kitchenMode === "thermal_printer" && data.stationOffline && (
           <div className="rounded-2xl border border-red-300 bg-red-50 p-3.5 text-xs text-red-900">
             <p className="font-bold">Print station is offline</p>
             <p className="mt-0.5">
@@ -431,7 +470,9 @@ export function StaffApp({ initialData }: StaffAppProps) {
                     onClick={() => void handleTableAction(table, "confirm_order")}
                     className="min-h-10 rounded-xl bg-amber-700 px-3.5 text-xs font-bold text-white"
                   >
-                    Confirm Order &amp; Print KOT
+                    {data.kitchenMode === "screen_only"
+                      ? "Confirm Order to Kitchen"
+                      : "Confirm Order & Print KOT"}
                   </button>
                   <button
                     type="button"
@@ -516,12 +557,66 @@ export function StaffApp({ initialData }: StaffAppProps) {
               )}
             </div>
 
+            {/* 1-Tap Quick Refill Bar */}
+            {(table.state === "in_kitchen" ||
+              table.state === "served" ||
+              derived.status === "in_kitchen") &&
+              table.state !== "paid" &&
+              table.state !== "bill_requested" && (() => {
+                const refillCandidates = getQuickRefillCandidates(
+                  table.rounds,
+                  data.menuItems,
+                  data.menuCategories,
+                );
+                if (refillCandidates.length === 0) return null;
+                return (
+                  <div
+                    data-testid={`quick-refill-table-${table.table_number}`}
+                    className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-amber-950">
+                      Quick Refill (1-Tap to Kitchen)
+                    </p>
+                    <div className="mt-2 space-y-2">
+                      {refillCandidates.map((cand) => (
+                        <div
+                          key={`${cand.menuItemId}-${cand.variant ?? "std"}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-2 shadow-2xs"
+                        >
+                          <span className="text-xs font-bold text-stone-900">
+                            {cand.name}
+                            {cand.variant ? ` (${cand.variant})` : ""}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {[1, 2, 4, 6].map((qty) => (
+                              <button
+                                key={qty}
+                                type="button"
+                                disabled={busyKey !== null}
+                                onClick={() =>
+                                  void handleQuickRefill(table, cand, qty)
+                                }
+                                className="min-h-8 rounded-lg bg-amber-700 px-2.5 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+                              >
+                                +{qty}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
             {/* Rounds & KOT Print Job Status */}
             {table.rounds.length > 0 && (
               <div className="mt-4 space-y-2.5 border-t border-stone-100 pt-3">
                 {table.rounds.map((round) => {
+                  const isThermalMode = data.kitchenMode === "thermal_printer";
                   const job = round.latest_print_job;
                   const showNotPrintedAlert =
+                    isThermalMode &&
                     job &&
                     (job.status === "failed" ||
                       (job.status === "queued" && data.stationOffline));
@@ -536,7 +631,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
                           Round {round.round_no} · {round.status}
                         </p>
 
-                        {job && (
+                        {isThermalMode && job ? (
                           <span
                             className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                               job.status === "printed"
@@ -554,6 +649,26 @@ export function StaffApp({ initialData }: StaffAppProps) {
                                 ? "Sent manually"
                                 : showNotPrintedAlert
                                   ? "Not printed - retry"
+                                  : "Waiting"}
+                          </span>
+                        ) : (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              round.status === "served"
+                                ? "bg-teal-100 text-teal-800"
+                                : round.status === "confirmed"
+                                  ? "bg-amber-100 text-amber-900"
+                                  : round.status === "cancelled"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-stone-200 text-stone-800"
+                            }`}
+                          >
+                            {round.status === "confirmed"
+                              ? "In Kitchen"
+                              : round.status === "served"
+                                ? "Served"
+                                : round.status === "cancelled"
+                                  ? "Cancelled"
                                   : "Waiting"}
                           </span>
                         )}
@@ -589,7 +704,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
                         ))}
                       </ul>
 
-                      {job && (
+                      {isThermalMode && job && (
                         <div className="mt-2.5 flex flex-wrap gap-2">
                           <button
                             type="button"
@@ -627,6 +742,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
         <WaiterOrderModal
           table={orderTable}
           menuItems={data.menuItems}
+          kitchenMode={data.kitchenMode}
           vegOnly={orderVegOnly}
           onToggleVeg={() => setOrderVegOnly((v) => !v)}
           search={orderSearch}
@@ -686,6 +802,7 @@ interface WaiterDraftLine {
 function WaiterOrderModal({
   table,
   menuItems,
+  kitchenMode,
   vegOnly,
   onToggleVeg,
   search,
@@ -698,6 +815,7 @@ function WaiterOrderModal({
 }: {
   table: StaffTableDTO;
   menuItems: StaffMenuItemDTO[];
+  kitchenMode: "screen_only" | "thermal_printer";
   vegOnly: boolean;
   onToggleVeg: () => void;
   search: string;
@@ -763,7 +881,9 @@ function WaiterOrderModal({
               Table {table.table_number} · Add / Repeat Order
             </h3>
             <p className="text-xs text-stone-500">
-              Dishes added here confirm directly to kitchen &amp; print KOT.
+              {kitchenMode === "screen_only"
+                ? "Dishes added here confirm directly to the Kitchen screen."
+                : "Dishes added here confirm directly to kitchen & print KOT."}
             </p>
           </div>
           <button
@@ -912,7 +1032,11 @@ function WaiterOrderModal({
           onClick={() => void onConfirm()}
           className="mt-3 min-h-11 w-full rounded-xl bg-amber-700 text-sm font-bold text-white disabled:bg-stone-300 disabled:text-stone-600"
         >
-          {busy ? "Confirming..." : "Confirm Round & Print KOT"}
+          {busy
+            ? "Confirming..."
+            : kitchenMode === "screen_only"
+              ? "Confirm Round to Kitchen"
+              : "Confirm Round & Print KOT"}
         </button>
       </div>
     </div>

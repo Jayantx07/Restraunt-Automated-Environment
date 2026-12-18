@@ -44,12 +44,13 @@ export async function PATCH(request: NextRequest) {
           alert_escalation_minutes: d.alertEscalationMinutes,
           google_review_url: d.googleReviewUrl,
           require_table_pin: d.requireTablePin,
+          kitchen_mode: d.kitchenMode,
           updated_at: new Date().toISOString(),
         },
         { onConflict: "restaurant_id" },
       )
       .select(
-        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin",
+        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode",
       )
       .single(),
   ]);
@@ -73,6 +74,7 @@ export async function PATCH(request: NextRequest) {
       restaurantName: d.restaurantName,
       scanTimeoutMinutes: d.scanTimeoutMinutes,
       alertEscalationMinutes: d.alertEscalationMinutes,
+      kitchenMode: d.kitchenMode,
     },
   });
 

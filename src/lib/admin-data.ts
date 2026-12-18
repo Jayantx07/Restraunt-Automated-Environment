@@ -12,6 +12,9 @@ import type {
   AdminAuditLogDTO,
   AdminCategoryDTO,
   AdminDashboardBootstrap,
+  AdminKitchenItemDTO,
+  AdminKitchenRoundDTO,
+  AdminKitchenTableDTO,
   AdminMenuItemDTO,
   AdminOfferDTO,
   AdminOpenAlertDTO,
@@ -107,7 +110,7 @@ export async function loadAdminDashboardData(
     supabase
       .from("restaurant_settings")
       .select(
-        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin",
+        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode",
       )
       .eq("restaurant_id", restaurantId)
       .maybeSingle(),
@@ -367,6 +370,97 @@ export async function loadAdminDashboardData(
     };
   });
 
+  const kitchenOrders: AdminKitchenTableDTO[] = [];
+  if (activeSessionIds.length > 0) {
+    const { data: kitchenRoundsRaw } = await supabase
+      .from("order_rounds")
+      .select("id, session_id, round_no, status, created_at, confirmed_at")
+      .eq("restaurant_id", restaurantId)
+      .in("session_id", activeSessionIds)
+      .neq("status", "draft")
+      .neq("status", "cancelled")
+      .order("round_no", { ascending: true });
+
+    const kitchenRoundRows = (kitchenRoundsRaw ?? []) as Array<{
+      id: string;
+      session_id: string;
+      round_no: number;
+      status: "pending" | "confirmed" | "served" | "cancelled";
+      created_at: string;
+      confirmed_at: string | null;
+    }>;
+
+    const kitchenRoundIds = kitchenRoundRows.map((r) => r.id);
+    const itemsByKitchenRound = new Map<string, AdminKitchenItemDTO[]>();
+
+    if (kitchenRoundIds.length > 0) {
+      const { data: kitchenItemsRaw } = await supabase
+        .from("order_items")
+        .select(
+          "id, round_id, menu_item_id, name_snapshot, qty, variant, notes, added_by, staff_id",
+        )
+        .eq("restaurant_id", restaurantId)
+        .in("round_id", kitchenRoundIds)
+        .order("created_at", { ascending: true });
+
+      const vegByMenuId = new Map(menuItems.map((m) => [m.id, m.veg]));
+
+      for (const item of kitchenItemsRaw ?? []) {
+        const list = itemsByKitchenRound.get(item.round_id) ?? [];
+        const staffName = item.staff_id
+          ? (staffNameById.get(String(item.staff_id)) ?? null)
+          : null;
+        list.push({
+          id: item.id,
+          name_snapshot: item.name_snapshot,
+          qty: Number(item.qty),
+          variant: item.variant ?? null,
+          notes: item.notes ?? null,
+          veg: vegByMenuId.get(String(item.menu_item_id)) ?? true,
+          added_by: item.added_by === "waiter" ? "waiter" : "guest",
+          staff_name: staffName,
+        });
+        itemsByKitchenRound.set(item.round_id, list);
+      }
+    }
+
+    const roundsByKitchenSession = new Map<string, AdminKitchenRoundDTO[]>();
+    for (const r of kitchenRoundRows) {
+      const items = itemsByKitchenRound.get(r.id) ?? [];
+      if (items.length === 0) continue;
+      const roundWaiter =
+        items.find((i) => i.staff_name)?.staff_name ??
+        lastWaiterBySessionId.get(r.session_id) ??
+        null;
+      const list = roundsByKitchenSession.get(r.session_id) ?? [];
+      list.push({
+        id: r.id,
+        round_no: r.round_no,
+        status: r.status,
+        created_at: r.created_at,
+        confirmed_at: r.confirmed_at,
+        waiter_name: roundWaiter,
+        items,
+      });
+      roundsByKitchenSession.set(r.session_id, list);
+    }
+
+    for (const tbl of tables) {
+      if (!tbl.session_id) continue;
+      const rounds = roundsByKitchenSession.get(tbl.session_id) ?? [];
+      if (rounds.length === 0) continue;
+      kitchenOrders.push({
+        table_id: tbl.id,
+        table_number: tbl.table_number,
+        table_label: tbl.label,
+        session_id: tbl.session_id,
+        table_state: tbl.state,
+        waiter_name: tbl.serving_waiter_name,
+        rounds,
+      });
+    }
+  }
+
   const auditLogs: AdminAuditLogDTO[] = (auditLogsRes.data ?? []).map((row) => {
     const action = String(row.action);
     const lower = action.toLowerCase();
@@ -533,12 +627,17 @@ export async function loadAdminDashboardData(
       alert_escalation_minutes: settingsRes.data?.alert_escalation_minutes ?? 2,
       google_review_url: settingsRes.data?.google_review_url ?? "",
       require_table_pin: Boolean(settingsRes.data?.require_table_pin ?? false),
+      kitchen_mode:
+        settingsRes.data?.kitchen_mode === "thermal_printer"
+          ? "thermal_printer"
+          : "screen_only",
     },
     categories,
     menuItems,
     addons,
     offers,
     tables,
+    kitchenOrders,
     openAlerts,
     auditLogs,
     staff,

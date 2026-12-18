@@ -30,6 +30,9 @@ export function SettingsTab({
   const [requireTablePin, setRequireTablePin] = useState(
     settings.require_table_pin,
   );
+  const [kitchenMode, setKitchenMode] = useState<
+    "screen_only" | "thermal_printer"
+  >(settings.kitchen_mode ?? "screen_only");
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -67,6 +70,7 @@ export function SettingsTab({
           alertEscalationMinutes: Number(alertEscalationMinutes),
           googleReviewUrl: googleReviewUrl.trim(),
           requireTablePin,
+          kitchenMode,
         }),
       });
       const data = (await res.json()) as { error?: string };
@@ -208,6 +212,50 @@ export function SettingsTab({
           </span>
         </span>
       </label>
+
+      <div className="rounded-2xl border border-stone-200 bg-stone-50 p-3.5">
+        <label className="block text-xs font-semibold uppercase tracking-wide text-stone-600">
+          Kitchen Order Mode
+        </label>
+        <p className="mt-0.5 text-xs text-stone-500">
+          Choose whether confirmed orders go straight to the live Kitchen
+          screen or require an 80mm thermal KOT printer.
+        </p>
+        <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setKitchenMode("screen_only")}
+            className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+              kitchenMode === "screen_only"
+                ? "border-amber-700 bg-amber-50 text-amber-950"
+                : "border-stone-200 bg-white text-stone-700 hover:bg-stone-100"
+            }`}
+          >
+            <span className="block font-bold">
+              Counter/Kitchen Screen Only (No Printer)
+            </span>
+            <span className="mt-0.5 block text-[11px] text-stone-500">
+              Orders go straight to In Kitchen with no print warnings.
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setKitchenMode("thermal_printer")}
+            className={`rounded-xl border px-3 py-2.5 text-left text-xs transition ${
+              kitchenMode === "thermal_printer"
+                ? "border-amber-700 bg-amber-50 text-amber-950"
+                : "border-stone-200 bg-white text-stone-700 hover:bg-stone-100"
+            }`}
+          >
+            <span className="block font-bold">
+              Thermal Printer (80mm KOT)
+            </span>
+            <span className="mt-0.5 block text-[11px] text-stone-500">
+              Queues KOT print jobs to /station and warns if printer is offline.
+            </span>
+          </button>
+        </div>
+      </div>
 
       <button
         type="submit"

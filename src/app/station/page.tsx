@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import type { KitchenMode } from "@/domain/schemas";
 import { StaffPinLogin } from "@/components/staff/StaffPinLogin";
 import { StationClient } from "@/components/station/StationClient";
 import { getStaffSessionFromCookies } from "@/lib/staff-auth";
@@ -38,19 +39,32 @@ async function StationLoader() {
   const supabase = createSupabaseAdminClient();
   if (!supabase) return null;
 
-  const { data: jobs } = await supabase
-    .from("print_jobs")
-    .select(
-      "id, session_id, round_id, status, is_reprint, error_message, payload, created_at, printed_at, manual_sent_at",
-    )
-    .eq("restaurant_id", session.restaurantId)
-    .order("created_at", { ascending: false })
-    .limit(50);
+  const [{ data: jobs }, { data: settings }] = await Promise.all([
+    supabase
+      .from("print_jobs")
+      .select(
+        "id, session_id, round_id, status, is_reprint, error_message, payload, created_at, printed_at, manual_sent_at",
+      )
+      .eq("restaurant_id", session.restaurantId)
+      .order("created_at", { ascending: false })
+      .limit(50),
+    supabase
+      .from("restaurant_settings")
+      .select("kitchen_mode")
+      .eq("restaurant_id", session.restaurantId)
+      .maybeSingle(),
+  ]);
+
+  const kitchenMode: KitchenMode =
+    settings?.kitchen_mode === "thermal_printer"
+      ? "thermal_printer"
+      : "screen_only";
 
   return (
     <StationClient
       restaurantId={session.restaurantId}
       restaurantName={session.restaurantName}
+      kitchenMode={kitchenMode}
       initialJobs={(jobs ?? []) as PrintJobDTO[]}
     />
   );

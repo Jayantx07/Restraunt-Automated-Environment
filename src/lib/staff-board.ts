@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { KitchenMode } from "@/domain/schemas";
 import {
   deriveTableStatus,
   type DerivedTableStatusResult,
@@ -32,6 +33,7 @@ export interface StaffRoundDTO {
   confirmed_at: string | null;
   items: Array<{
     id: string;
+    menu_item_id: string;
     name_snapshot: string;
     qty: number;
     variant: string | null;
@@ -85,6 +87,7 @@ export interface StaffBoardBootstrap {
     restaurantName: string;
   };
   requireTablePin: boolean;
+  kitchenMode: KitchenMode;
   stationOffline: boolean;
   stationLastSeenAt: string | null;
   openAlerts: StaffOpenAlertDTO[];
@@ -109,7 +112,7 @@ export async function loadStaffBoardData(
   ] = await Promise.all([
     supabase
       .from("restaurant_settings")
-      .select("station_last_seen_at, require_table_pin")
+      .select("station_last_seen_at, require_table_pin, kitchen_mode")
       .eq("restaurant_id", restaurantId)
       .maybeSingle(),
     supabase
@@ -193,7 +196,7 @@ export async function loadStaffBoardData(
     if (roundIds.length > 0) {
       const { data: itemRows } = await supabase
         .from("order_items")
-        .select("id, round_id, name_snapshot, qty, variant, notes")
+        .select("id, round_id, menu_item_id, name_snapshot, qty, variant, notes")
         .eq("restaurant_id", restaurantId)
         .in("round_id", roundIds)
         .order("created_at", { ascending: true });
@@ -202,6 +205,7 @@ export async function loadStaffBoardData(
         const list = itemsByRound.get(item.round_id) ?? [];
         list.push({
           id: item.id,
+          menu_item_id: String(item.menu_item_id),
           name_snapshot: item.name_snapshot,
           qty: Number(item.qty),
           variant: item.variant ?? null,
@@ -278,6 +282,10 @@ export async function loadStaffBoardData(
       restaurantName: session.restaurantName,
     },
     requireTablePin: Boolean(settingsRes.data?.require_table_pin ?? false),
+    kitchenMode:
+      settingsRes.data?.kitchen_mode === "thermal_printer"
+        ? "thermal_printer"
+        : "screen_only",
     stationOffline: isStationOffline(stationLastSeenAt),
     stationLastSeenAt,
     openAlerts,

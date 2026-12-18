@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { KitchenTab } from "@/components/admin/KitchenTab";
 import { LiveBoardTab } from "@/components/admin/LiveBoardTab";
 import { MenuTab } from "@/components/admin/MenuTab";
 import { OffersTab } from "@/components/admin/OffersTab";
@@ -14,6 +15,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 type AdminTabId =
   | "live"
+  | "kitchen"
   | "today"
   | "menu"
   | "offers"
@@ -27,6 +29,7 @@ interface AdminDashboardProps {
 
 const TABS: Array<{ id: AdminTabId; label: string }> = [
   { id: "live", label: "Live Board" },
+  { id: "kitchen", label: "Kitchen" },
   { id: "today", label: "Today" },
   { id: "menu", label: "Menu" },
   { id: "offers", label: "Offers" },
@@ -111,6 +114,16 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
         {
           event: "*",
           schema: "public",
+          table: "order_items",
+          filter: `restaurant_id=eq.${restId}`,
+        },
+        () => void refreshData(),
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
           table: "menu_items",
           filter: `restaurant_id=eq.${restId}`,
         },
@@ -142,6 +155,15 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
       void supabase.removeChannel(channel);
     };
   }, [data.restaurant.id, refreshData]);
+
+  // 10s fallback poll while viewing Live Board or Kitchen tab
+  useEffect(() => {
+    if (activeTab !== "kitchen" && activeTab !== "live") return;
+    const timer = setInterval(() => {
+      void refreshData();
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [activeTab, refreshData]);
 
   async function handleLogout() {
     await fetch("/api/admin/logout", { method: "POST" });
@@ -193,7 +215,12 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === "kitchen" || tab.id === "live") {
+                    void refreshData();
+                  }
+                }}
                 className={`min-h-9 shrink-0 rounded-full px-3.5 text-xs font-bold transition ${
                   active
                     ? "bg-amber-700 text-white"
@@ -225,6 +252,13 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
             tables={data.tables}
             openAlerts={data.openAlerts}
             auditLogs={data.auditLogs}
+          />
+        )}
+
+        {activeTab === "kitchen" && (
+          <KitchenTab
+            kitchenOrders={data.kitchenOrders}
+            kitchenMode={data.settings.kitchen_mode}
           />
         )}
 

@@ -1,4 +1,4 @@
-﻿-- >>> 0001_initial_schema.sql
+-- >>> 0001_initial_schema.sql
 -- Smart Dining OS â€” Initial Multi-Tenant Schema & RLS
 -- Every tenant table carries restaurant_id with Postgres Row Level Security.
 
@@ -605,6 +605,14 @@ $$;
 
 revoke all on function public.create_restaurant_with_admin(text, text, text, text, text, text) from public, anon, authenticated;
 grant execute on function public.create_restaurant_with_admin(text, text, text, text, text, text) to service_role;
+
+
+-- Add optional kitchen_mode to restaurant_settings so restaurants without a thermal printer
+-- can run purely on a live Counter/Kitchen screen without print-failure warnings.
+
+alter table public.restaurant_settings
+  add column if not exists kitchen_mode text not null default 'screen_only'
+  check (kitchen_mode in ('screen_only', 'thermal_printer'));
 
 
 NOTIFY pgrst, 'reload schema';

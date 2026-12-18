@@ -380,7 +380,7 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       .first()
       .click();
     await waiterPage
-      .getByRole("button", { name: "Confirm Round & Print KOT" })
+      .getByRole("button", { name: /confirm round/i })
       .click();
     await expect(
       waiterPage.getByText(/round confirmed & KOT queued/i),
@@ -478,5 +478,133 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       data: { restaurantSlug: slug, pin: "9999" },
     });
     expect(lockedRes.status()).toBe(429);
+  });
+
+  test("no-printer quick refill round updates guest bill and manager kitchen view", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    test.skip(
+      !HAS_SUPABASE,
+      "Requires .env.local with live Supabase URL and keys",
+    );
+
+    await ensureMarigoldE2ESeed();
+
+    const guestContext = await browser.newContext({
+      viewport: { width: 360, height: 800 },
+    });
+    const waiterContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    });
+    const adminContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+
+    const guestPage = await guestContext.newPage();
+    const waiterPage = await waiterContext.newPage();
+    const adminPage = await adminContext.newPage();
+
+    // 1. Admin logs in and ensures kitchen_mode is screen_only
+    await adminPage.goto("/admin");
+    await adminPage.fill("#admin-email", "admin@marigoldjaipur.in");
+    await adminPage.fill("#admin-password", "marigold123");
+    await adminPage.getByRole("button", { name: /sign in/i }).click();
+    await expect(
+      adminPage.getByRole("button", { name: "Kitchen", exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+
+    await adminPage.getByRole("button", { name: "Settings", exact: true }).click();
+    await adminPage
+      .getByRole("button", { name: /Counter\/Kitchen Screen Only/i })
+      .click();
+    const settingsResPromise = adminPage.waitForResponse(
+      (res) =>
+        res.url().includes("/api/admin/settings") &&
+        res.request().method() === "PATCH",
+    );
+    await adminPage.getByRole("button", { name: "Save Settings" }).click();
+    const settingsRes = await settingsResPromise;
+    expect(settingsRes.status(), await settingsRes.text()).toBe(200);
+    await expect(adminPage.getByText("Settings saved.")).toBeVisible({
+      timeout: 10_000,
+    });
+
+    // 2. Waiter logs in & verifies no "Print station is offline" banner
+    await waiterPage.goto("/staff");
+    await waiterPage.fill("#staff-slug", "marigold-jaipur");
+    await waiterPage.fill("#staff-pin", "1111");
+    await waiterPage.getByRole("button", { name: "Enter" }).click();
+    await expect(
+      waiterPage.getByRole("heading", { name: "Table 1" }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(
+      waiterPage.getByText("Print station is offline"),
+    ).toHaveCount(0);
+
+    // 3. Guest scans Table 1 QR and waiter confirms seat
+    const table1Url = `/t/marigold-jaipur/${TABLE_1_TOKEN}`;
+    await guestPage.goto(table1Url);
+    await expect(
+      guestPage.getByRole("heading", { name: "Marigold & Mint" }).first(),
+    ).toBeVisible();
+
+    const table1Card = waiterPage.locator("section", { hasText: "Table 1" });
+    const confirmSeatBtn = table1Card.getByRole("button", {
+      name: "Confirm Seat",
+    });
+    await expect(confirmSeatBtn).toBeVisible({ timeout: 15_000 });
+    await confirmSeatBtn.click();
+
+    await guestPage.getByRole("button", { name: "Browse menu" }).click();
+    await guestPage.getByRole("button", { name: "+ Add" }).first().click();
+    await guestPage
+      .getByRole("dialog")
+      .getByRole("button", { name: /add/i })
+      .click();
+    await guestPage.getByRole("button", { name: /cart/i }).click();
+    await guestPage.getByRole("button", { name: "Send order" }).click();
+    await expect(
+      guestPage.getByText("Waiting for waiter"),
+    ).toBeVisible({ timeout: 15_000 });
+
+    // 4. Waiter confirms Round 1 (no print-failure warnings)
+    await table1Card
+      .getByRole("button", { name: "Confirm Order to Kitchen" })
+      .click();
+    await expect(
+      table1Card.getByText("Not printed - retry"),
+    ).toHaveCount(0);
+
+    // 5. Waiter taps +4 Quick Refill pill on Table 1
+    const quickRefillBox = waiterPage.getByTestId("quick-refill-table-1");
+    await expect(quickRefillBox).toBeVisible({ timeout: 10_000 });
+    const refillResPromise = waiterPage.waitForResponse(
+      (res) => res.url().includes("/order") && res.request().method() === "POST",
+    );
+    await quickRefillBox.getByRole("button", { name: "+4" }).first().click();
+    const refillRes = await refillResPromise;
+    expect(refillRes.ok()).toBe(true);
+
+    // 6. Verify Guest bill reflects Round 2 (+4 refill)
+    await guestPage.getByRole("button", { name: "Bill", exact: true }).click();
+    await expect(guestPage.getByText(/Round 2/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(guestPage.getByText(/4×/)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // 7. Verify Manager Kitchen tab shows Table 1 with Round 1 and Round 2
+    await adminPage.getByRole("button", { name: "Kitchen", exact: true }).click();
+    const kitchenTable1 = adminPage.getByTestId("kitchen-table-1");
+    await expect(kitchenTable1).toBeVisible({ timeout: 15_000 });
+    await expect(kitchenTable1.getByText(/Round 1/i)).toBeVisible();
+    await expect(kitchenTable1.getByText(/Round 2/i)).toBeVisible();
+    await expect(kitchenTable1.getByText(/4×/)).toBeVisible();
+
+    await guestContext.close();
+    await waiterContext.close();
+    await adminContext.close();
   });
 });

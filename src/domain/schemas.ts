@@ -162,6 +162,9 @@ export const adminStaffUpdateSchema = z.object({
     .optional(),
 });
 
+export const kitchenModeSchema = z.enum(["screen_only", "thermal_printer"]);
+export type KitchenMode = z.infer<typeof kitchenModeSchema>;
+
 export const adminSettingsSchema = z.object({
   restaurantName: z.string().trim().min(1).max(120),
   logoUrl: photoOrLogoUrlSchema.nullable().optional(),
@@ -169,6 +172,7 @@ export const adminSettingsSchema = z.object({
   alertEscalationMinutes: z.number().int().min(1).max(60),
   googleReviewUrl: z.string().trim().max(500).default(""),
   requireTablePin: z.boolean().default(false),
+  kitchenMode: kitchenModeSchema.default("screen_only"),
 });
 
 export const submitOrderSchema = z.object({

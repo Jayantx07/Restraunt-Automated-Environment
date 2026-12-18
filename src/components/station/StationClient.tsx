@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import type { KitchenMode } from "@/domain/schemas";
 import { KotTicketView } from "@/components/station/KotTicketView";
 import { BrowserPrintDriver } from "@/lib/printing/browser-print-driver";
 import type { KotTicketPayload } from "@/lib/printing/printer-driver";
@@ -11,12 +12,14 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 interface StationClientProps {
   restaurantId: string;
   restaurantName: string;
+  kitchenMode?: KitchenMode;
   initialJobs: PrintJobDTO[];
 }
 
 export function StationClient({
   restaurantId,
   restaurantName,
+  kitchenMode = "screen_only",
   initialJobs,
 }: StationClientProps) {
   const router = useRouter();
@@ -150,6 +153,21 @@ export function StationClient({
     }
   }
 
+  async function handleAcknowledge(job: PrintJobDTO) {
+    setBusyId(job.id);
+    try {
+      await fetch(`/api/staff/print-jobs/${job.id}/manual-sent`, {
+        method: "POST",
+      });
+      showToast(
+        `Table ${job.payload.tableNumber} Round ${job.payload.roundNo} acknowledged.`,
+      );
+      await refreshJobs();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function handleReprint(job: PrintJobDTO) {
     setBusyId(job.id);
     try {
@@ -189,14 +207,19 @@ export function StationClient({
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold text-stone-900">
-                  {restaurantName} · KOT Station
+                  {restaurantName} ·{" "}
+                  {kitchenMode === "screen_only"
+                    ? "Kitchen Order Board"
+                    : "KOT Station"}
                 </h1>
                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
                   Online
                 </span>
               </div>
               <p className="text-xs text-stone-500">
-                Driver: {driver.name}
+                {kitchenMode === "screen_only"
+                  ? "Screen-Only Mode (No Printer Required)"
+                  : `Driver: ${driver.name}`}
               </p>
             </div>
 
@@ -240,30 +263,43 @@ export function StationClient({
                     <KotTicketView ticket={job.payload} />
 
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        disabled={busyId === job.id}
-                        onClick={() => void handlePrint(job)}
-                        className="min-h-11 flex-1 rounded-xl bg-amber-700 px-4 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-60"
-                      >
-                        Print Ticket (80 mm)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === job.id}
-                        onClick={() => void handleMarkStatus(job, "printed")}
-                        className="min-h-11 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800"
-                      >
-                        Mark Printed
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === job.id}
-                        onClick={() => void handleMarkStatus(job, "failed")}
-                        className="min-h-11 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-bold text-red-700"
-                      >
-                        Mark Failed
-                      </button>
+                      {kitchenMode === "screen_only" ? (
+                        <button
+                          type="button"
+                          disabled={busyId === job.id}
+                          onClick={() => void handleAcknowledge(job)}
+                          className="min-h-11 flex-1 rounded-xl bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                        >
+                          Acknowledge / Done
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === job.id}
+                            onClick={() => void handlePrint(job)}
+                            className="min-h-11 flex-1 rounded-xl bg-amber-700 px-4 text-sm font-bold text-white hover:bg-amber-800 disabled:opacity-60"
+                          >
+                            Print Ticket (80 mm)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === job.id}
+                            onClick={() => void handleMarkStatus(job, "printed")}
+                            className="min-h-11 rounded-xl border border-emerald-300 bg-emerald-50 px-3 text-xs font-bold text-emerald-800"
+                          >
+                            Mark Printed
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === job.id}
+                            onClick={() => void handleMarkStatus(job, "failed")}
+                            className="min-h-11 rounded-xl border border-red-200 bg-red-50 px-3 text-xs font-bold text-red-700"
+                          >
+                            Mark Failed
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 ))}

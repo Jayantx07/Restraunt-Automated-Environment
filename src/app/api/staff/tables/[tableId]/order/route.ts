@@ -7,6 +7,7 @@ import { createPrintJobForRound } from "@/lib/printing/kot-service";
 import { requireStaffApiContext } from "@/lib/staff-auth";
 
 const waiterOrderSchema = z.object({
+  source: z.enum(["waiter_direct_order", "quick_refill"]).optional(),
   items: z
     .array(
       z.object({
@@ -237,7 +238,9 @@ export async function POST(
       tableNumber: table.table_number,
       roundNo: nextRoundNo,
       itemCount: orderItemsToInsert.length,
-      source: "waiter_direct_order",
+      source: parsed.data.source ?? "waiter_direct_order",
+      added_by: "waiter",
+      staff_id: auth.session.staffId,
     },
   });
 
