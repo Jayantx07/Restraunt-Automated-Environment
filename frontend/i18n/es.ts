@@ -132,4 +132,5 @@ export const es: Dictionary = {
   orderReadySubtitle: "Recién preparado en cocina",
   cafeSeatReadyHint: "¡Bienvenido! Elige platillos y envíalos directo a cocina.",
   cafeNoWaiterNotice: "Modo autoservicio · Los pedidos van directo a cocina.",
+  okButton: "OK",
 };

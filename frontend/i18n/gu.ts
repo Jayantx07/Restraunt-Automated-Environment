@@ -132,4 +132,5 @@ export const gu: Dictionary = {
   orderReadySubtitle: "રસોડામાં તાજો તૈયાર થઈ ગયો છે",
   cafeSeatReadyHint: "સ્વાગત છે! વાનગીઓ પસંદ કરો અને સીધો રસોડામાં ઓર્ડર મોકલો.",
   cafeNoWaiterNotice: "સેલ્ફ-સર્વિસ મોડ · ઓર્ડર સીધા રસોડામાં જાય છે.",
+  okButton: "OK",
 };

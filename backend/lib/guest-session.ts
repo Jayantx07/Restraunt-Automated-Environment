@@ -22,6 +22,7 @@ import {
   broadcastRealtimeSync,
   getGuestSyncChannel,
 } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 import type {
   AddonOptionDTO,
   GuestKitchenQueueDTO,
@@ -52,7 +53,7 @@ export async function resolveTableBySlugAndToken(
   restaurantSlug: string,
   tableToken: string,
 ): Promise<ResolvedTableContext | null> {
-  const { data: tableRow, error } = await supabase
+  let { data: tableRow, error } = await supabase
     .from("dining_tables")
     .select(
       "id, table_number, label, qr_token, active, restaurants!inner(id, slug, name, city, restaurant_settings(google_review_url, scan_timeout_minutes, alert_escalation_minutes, require_table_pin, kitchen_mode, service_mode, kitchen_queue_eta_enabled))",
@@ -61,6 +62,20 @@ export async function resolveTableBySlugAndToken(
     .eq("active", true)
     .eq("restaurants.slug", restaurantSlug)
     .maybeSingle();
+
+  if (error && isMissingColumnError(error)) {
+    const fallback = await supabase
+      .from("dining_tables")
+      .select(
+        "id, table_number, label, qr_token, active, restaurants!inner(id, slug, name, city, restaurant_settings(google_review_url, scan_timeout_minutes, alert_escalation_minutes, require_table_pin, kitchen_mode))",
+      )
+      .eq("qr_token", tableToken)
+      .eq("active", true)
+      .eq("restaurants.slug", restaurantSlug)
+      .maybeSingle();
+    tableRow = fallback.data as typeof tableRow;
+    error = fallback.error;
+  }
 
   if (error || !tableRow) {
     return null;
@@ -466,7 +481,7 @@ export async function loadGuestBootstrap(
           .eq("active", true)
           .order("sort_order", { ascending: true }),
     lite
-      ? Promise.resolve({ data: null })
+      ? Promise.resolve({ data: null, error: null })
       : supabase
           .from("menu_items")
           .select(
@@ -577,12 +592,30 @@ export async function loadGuestBootstrap(
     items: itemRows.filter((item) => item.round_id === r.id),
   }));
 
-  const menuItems = ((itemsRes.data ?? []) as Array<Record<string, unknown>>).map(
-    (m) => ({
-      ...(m as unknown as MenuItemDTO),
-      prep_time_minutes: Number(m.prep_time_minutes ?? 10),
-    }),
-  );
+  let menuItemRows = itemsRes.data as Array<Record<string, unknown>> | null;
+  if (
+    !lite &&
+    "error" in itemsRes &&
+    isMissingColumnError(
+      (itemsRes as { error?: { code?: string; message?: string } | null }).error,
+    )
+  ) {
+    const fallbackItems = await supabase
+      .from("menu_items")
+      .select(
+        "id, category_id, veg, name_en, name_hi, subtitle_en, subtitle_hi, description, photo_url, tags, spice_level, serves, is_signature, variants, price_paise, sort_order",
+      )
+      .eq("restaurant_id", ctx.restaurant.id)
+      .eq("available", true)
+      .order("is_signature", { ascending: false })
+      .order("sort_order", { ascending: true });
+    menuItemRows = fallbackItems.data as Array<Record<string, unknown>> | null;
+  }
+
+  const menuItems = (menuItemRows ?? []).map((m) => ({
+    ...(m as unknown as MenuItemDTO),
+    prep_time_minutes: Number(m.prep_time_minutes ?? 10),
+  }));
   const categoryByMenuItemId = new Map(
     menuItems.map((m) => [m.id, m.category_id]),
   );

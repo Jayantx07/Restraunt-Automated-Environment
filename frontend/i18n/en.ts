@@ -133,4 +133,5 @@ export const en: Dictionary = {
   orderReadySubtitle: "Prepared fresh in the kitchen",
   cafeSeatReadyHint: "Welcome! Pick dishes and send directly to the kitchen.",
   cafeNoWaiterNotice: "Self-service mode · Orders go straight to the kitchen.",
+  okButton: "OK",
 };

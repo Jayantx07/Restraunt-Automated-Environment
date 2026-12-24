@@ -9,6 +9,7 @@ import {
 import { isStationOffline } from "@/backend/lib/printing/kot-payload";
 import type { KotTicketPayload } from "@/backend/lib/printing/printer-driver";
 import { getStaffSyncChannel } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 import type { StaffSession } from "@/backend/lib/staff-auth";
 
 export type PrintJobStatus = "queued" | "printed" | "failed" | "manual_sent";
@@ -160,6 +161,16 @@ export async function loadStaffBoardData(
           .order("name_en", { ascending: true }),
   ]);
 
+  let settingsData = settingsRes.data as Record<string, unknown> | null;
+  if (settingsRes.error && isMissingColumnError(settingsRes.error)) {
+    const fallbackSettings = await supabase
+      .from("restaurant_settings")
+      .select("station_last_seen_at, require_table_pin, kitchen_mode")
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle();
+    settingsData = fallbackSettings.data as Record<string, unknown> | null;
+  }
+
   const activeSessions = (activeSessionsRes.data ?? []) as Array<{
     id: string;
     table_id: string;
@@ -280,7 +291,7 @@ export async function loadStaffBoardData(
   );
 
   const stationLastSeenAt =
-    (settingsRes.data?.station_last_seen_at as string | null) ?? null;
+    (settingsData?.station_last_seen_at as string | null) ?? null;
 
   return {
     staff: {
@@ -291,17 +302,17 @@ export async function loadStaffBoardData(
       restaurantSlug: session.restaurantSlug,
       restaurantName: session.restaurantName,
     },
-    requireTablePin: Boolean(settingsRes.data?.require_table_pin ?? false),
+    requireTablePin: Boolean(settingsData?.require_table_pin ?? false),
     kitchenMode:
-      settingsRes.data?.kitchen_mode === "thermal_printer"
+      settingsData?.kitchen_mode === "thermal_printer"
         ? "thermal_printer"
         : "screen_only",
     serviceMode:
-      settingsRes.data?.service_mode === "cafe_direct"
+      settingsData?.service_mode === "cafe_direct"
         ? "cafe_direct"
         : "waiter",
     kitchenQueueEtaEnabled: Boolean(
-      settingsRes.data?.kitchen_queue_eta_enabled ?? false,
+      settingsData?.kitchen_queue_eta_enabled ?? false,
     ),
     stationOffline: isStationOffline(stationLastSeenAt),
     stationLastSeenAt,

@@ -5,6 +5,7 @@ import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 
 export async function PATCH(request: NextRequest) {
   const auth = await requireAdminApiContext();
@@ -59,10 +60,41 @@ export async function PATCH(request: NextRequest) {
       .single(),
   ]);
 
-  if (restRes.error || settingsRes.error) {
+  let resolvedSettingsRes = settingsRes;
+  if (
+    resolvedSettingsRes.error &&
+    isMissingColumnError(resolvedSettingsRes.error)
+  ) {
+    if (d.serviceMode !== "waiter" || d.kitchenQueueEtaEnabled) {
+      return jsonError(
+        "Please apply migration 0012_cafe_kitchen_queue_and_speed.sql in Supabase SQL Editor first to enable Cafe Mode & Queue ETA.",
+        409,
+      );
+    }
+    resolvedSettingsRes = await auth.supabase
+      .from("restaurant_settings")
+      .upsert(
+        {
+          restaurant_id: auth.session.restaurantId,
+          scan_timeout_minutes: d.scanTimeoutMinutes,
+          alert_escalation_minutes: d.alertEscalationMinutes,
+          google_review_url: d.googleReviewUrl,
+          require_table_pin: d.requireTablePin,
+          kitchen_mode: d.kitchenMode,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "restaurant_id" },
+      )
+      .select(
+        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode",
+      )
+      .single();
+  }
+
+  if (restRes.error || resolvedSettingsRes.error) {
     return jsonError(
       restRes.error?.message ??
-        settingsRes.error?.message ??
+        resolvedSettingsRes.error?.message ??
         "Could not update settings.",
       500,
     );
@@ -94,6 +126,6 @@ export async function PATCH(request: NextRequest) {
 
   return NextResponse.json({
     restaurant: restRes.data,
-    settings: settingsRes.data,
+    settings: resolvedSettingsRes.data,
   });
 }

@@ -132,4 +132,5 @@ export const mr: Dictionary = {
   orderReadySubtitle: "किचनमध्ये ताजी तयार झाली आहे",
   cafeSeatReadyHint: "स्वागत आहे! पदार्थ निवडा आणि थेट किचनमध्ये ऑर्डर पाठवा.",
   cafeNoWaiterNotice: "सेल्फ-सर्व्हिस मोड · ऑर्डर थेट किचनमध्ये जातात.",
+  okButton: "OK",
 };

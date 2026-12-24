@@ -6,6 +6,7 @@ import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { createPrintJobForRound } from "@/backend/lib/printing/kot-service";
 import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 const waiterOrderSchema = z.object({
@@ -130,11 +131,21 @@ export async function POST(
 
   // Fetch menu items to verify availability and snapshot prices
   const menuItemIds = [...new Set(parsed.data.items.map((i) => i.menuItemId))];
-  const { data: menuRows } = await auth.supabase
+  const { data: initialMenuRows, error: menuErr } = await auth.supabase
     .from("menu_items")
     .select("id, name_en, price_paise, prep_time_minutes, available, variants")
     .eq("restaurant_id", auth.session.restaurantId)
     .in("id", menuItemIds);
+
+  let menuRows = initialMenuRows;
+  if (menuErr && isMissingColumnError(menuErr)) {
+    const fb = await auth.supabase
+      .from("menu_items")
+      .select("id, name_en, price_paise, available, variants")
+      .eq("restaurant_id", auth.session.restaurantId)
+      .in("id", menuItemIds);
+    menuRows = fb.data as typeof menuRows;
+  }
 
   const menuById = new Map(
     (menuRows ?? []).map((m) => [String(m.id), m]),
@@ -206,9 +217,20 @@ export async function POST(
     };
   });
 
-  const { error: itemsErr } = await auth.supabase
+  let { error: itemsErr } = await auth.supabase
     .from("order_items")
     .insert(orderItemsToInsert);
+
+  if (itemsErr && isMissingColumnError(itemsErr)) {
+    const legacyRows = orderItemsToInsert.map(
+      ({ prep_time_minutes_snapshot: _omit, ...rest }) => {
+        void _omit;
+        return rest;
+      },
+    );
+    const fbItems = await auth.supabase.from("order_items").insert(legacyRows);
+    itemsErr = fbItems.error;
+  }
 
   if (itemsErr) {
     return jsonError(itemsErr.message, 500);

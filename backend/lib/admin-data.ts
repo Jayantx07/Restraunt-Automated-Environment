@@ -12,6 +12,7 @@ import {
 import type { TableState } from "@/backend/domain/table-state";
 import type { AdminSession } from "@/backend/lib/admin-auth";
 import { getStaffSyncChannel } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 import type {
   AdminAddonDTO,
   AdminAuditLogDTO,
@@ -206,12 +207,44 @@ export async function loadAdminDashboardData(
       .gte("created_at", startOfTodayIso),
   ]);
 
+  let settingsRow = settingsRes.data as Record<string, unknown> | null;
+  if (settingsRes.error && isMissingColumnError(settingsRes.error)) {
+    const fbSettings = await supabase
+      .from("restaurant_settings")
+      .select(
+        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode",
+      )
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle();
+    settingsRow = fbSettings.data as Record<string, unknown> | null;
+  }
+
+  let menuItemRows = menuItemsRes.data as Array<Record<string, unknown>> | null;
+  if (menuItemsRes.error && isMissingColumnError(menuItemsRes.error)) {
+    const fbMenu = lite
+      ? await supabase
+          .from("menu_items")
+          .select("id, category_id, veg")
+          .eq("restaurant_id", restaurantId)
+      : await supabase
+          .from("menu_items")
+          .select(
+            "id, category_id, veg, name_en, name_hi, subtitle_en, subtitle_hi, description, photo_url, tags, spice_level, serves, is_signature, variants, price_paise, available, sort_order",
+          )
+          .eq("restaurant_id", restaurantId)
+          .order("is_signature", { ascending: false })
+          .order("sort_order", { ascending: true })
+          .order("name_en", { ascending: true });
+    menuItemRows = fbMenu.data as Array<Record<string, unknown>> | null;
+  }
+
   if (!restaurantRes.data) {
     return null;
   }
 
-  const escalationMinutes =
-    settingsRes.data?.alert_escalation_minutes ?? 2;
+  const escalationMinutes = Number(
+    settingsRow?.alert_escalation_minutes ?? 2,
+  );
 
   const staffRows = (staffRes.data ?? []) as Array<{
     id: string;
@@ -237,9 +270,7 @@ export async function loadAdminDashboardData(
   }));
 
   const categories = (categoriesRes.data ?? []) as AdminCategoryDTO[];
-  const menuItems: AdminMenuItemDTO[] = (
-    (menuItemsRes.data ?? []) as Array<Record<string, unknown>>
-  ).map((row) => ({
+  const menuItems: AdminMenuItemDTO[] = (menuItemRows ?? []).map((row) => ({
     id: String(row.id),
     category_id: String(row.category_id),
     veg: Boolean(row.veg),
@@ -418,14 +449,28 @@ export async function loadAdminDashboardData(
     >();
 
     if (kitchenRoundIds.length > 0) {
-      const { data: kitchenItemsRaw } = await supabase
-        .from("order_items")
-        .select(
-          "id, round_id, menu_item_id, name_snapshot, qty, variant, notes, added_by, staff_id, prep_time_minutes_snapshot",
-        )
-        .eq("restaurant_id", restaurantId)
-        .in("round_id", kitchenRoundIds)
-        .order("created_at", { ascending: true });
+      const { data: initialKitchenItems, error: kitchenItemsErr } =
+        await supabase
+          .from("order_items")
+          .select(
+            "id, round_id, menu_item_id, name_snapshot, qty, variant, notes, added_by, staff_id, prep_time_minutes_snapshot",
+          )
+          .eq("restaurant_id", restaurantId)
+          .in("round_id", kitchenRoundIds)
+          .order("created_at", { ascending: true });
+
+      let kitchenItemsRaw = initialKitchenItems;
+      if (kitchenItemsErr && isMissingColumnError(kitchenItemsErr)) {
+        const fbKitchenItems = await supabase
+          .from("order_items")
+          .select(
+            "id, round_id, menu_item_id, name_snapshot, qty, variant, notes, added_by, staff_id",
+          )
+          .eq("restaurant_id", restaurantId)
+          .in("round_id", kitchenRoundIds)
+          .order("created_at", { ascending: true });
+        kitchenItemsRaw = fbKitchenItems.data as typeof kitchenItemsRaw;
+      }
 
       const vegByMenuId = new Map(menuItems.map((m) => [m.id, m.veg]));
       const prepByMenuId = new Map(
@@ -685,20 +730,22 @@ export async function loadAdminDashboardData(
       logo_url: restaurantRes.data.logo_url ?? null,
     },
     settings: {
-      scan_timeout_minutes: settingsRes.data?.scan_timeout_minutes ?? 10,
-      alert_escalation_minutes: settingsRes.data?.alert_escalation_minutes ?? 2,
-      google_review_url: settingsRes.data?.google_review_url ?? "",
-      require_table_pin: Boolean(settingsRes.data?.require_table_pin ?? false),
+      scan_timeout_minutes: Number(settingsRow?.scan_timeout_minutes ?? 10),
+      alert_escalation_minutes: Number(settingsRow?.alert_escalation_minutes ?? 2),
+      google_review_url: String(settingsRow?.google_review_url ?? ""),
+      require_table_pin: Boolean(
+        settingsRow?.require_table_pin ?? settingsRes.data?.require_table_pin ?? false,
+      ),
       kitchen_mode:
-        settingsRes.data?.kitchen_mode === "thermal_printer"
+        settingsRow?.kitchen_mode === "thermal_printer"
           ? "thermal_printer"
           : "screen_only",
       service_mode:
-        settingsRes.data?.service_mode === "cafe_direct"
+        settingsRow?.service_mode === "cafe_direct"
           ? "cafe_direct"
           : "waiter",
       kitchen_queue_eta_enabled: Boolean(
-        settingsRes.data?.kitchen_queue_eta_enabled ?? false,
+        settingsRow?.kitchen_queue_eta_enabled ?? false,
       ),
     },
     categories,

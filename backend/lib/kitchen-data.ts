@@ -6,6 +6,7 @@ import {
 } from "@/backend/domain/kitchen-queue";
 import type { KitchenMode, ServiceMode } from "@/backend/domain/schemas";
 import { getStaffSyncChannel } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 
 export interface KitchenRoundItemDTO {
   id: string;
@@ -80,6 +81,16 @@ export async function loadKitchenBoardData(
       .is("closed_at", null),
   ]);
 
+  let settingsData = settingsRes.data as Record<string, unknown> | null;
+  if (settingsRes.error && isMissingColumnError(settingsRes.error)) {
+    const fb = await supabase
+      .from("restaurant_settings")
+      .select("kitchen_mode")
+      .eq("restaurant_id", restaurantId)
+      .maybeSingle();
+    settingsData = fb.data as Record<string, unknown> | null;
+  }
+
   const sessionRows = (sessionsRes.data ?? []) as Array<{
     id: string;
     table_id: string;
@@ -133,7 +144,7 @@ export async function loadKitchenBoardData(
     const itemsByRound = new Map<string, KitchenRoundItemDTO[]>();
 
     if (roundIds.length > 0) {
-      const { data: itemsRaw } = await supabase
+      const { data: initialItemsRaw, error: itemsErr } = await supabase
         .from("order_items")
         .select(
           "id, round_id, menu_item_id, name_snapshot, qty, variant, quick_requests, notes, added_by, guest_name, prep_time_minutes_snapshot, menu_items(veg, prep_time_minutes)",
@@ -141,6 +152,19 @@ export async function loadKitchenBoardData(
         .eq("restaurant_id", restaurantId)
         .in("round_id", roundIds)
         .order("created_at", { ascending: true });
+
+      let itemsRaw = initialItemsRaw;
+      if (itemsErr && isMissingColumnError(itemsErr)) {
+        const fbItems = await supabase
+          .from("order_items")
+          .select(
+            "id, round_id, menu_item_id, name_snapshot, qty, variant, quick_requests, notes, added_by, guest_name, menu_items(veg)",
+          )
+          .eq("restaurant_id", restaurantId)
+          .in("round_id", roundIds)
+          .order("created_at", { ascending: true });
+        itemsRaw = fbItems.data as typeof itemsRaw;
+      }
 
       for (const row of (itemsRaw ?? []) as Array<Record<string, unknown>>) {
         const menuMeta = Array.isArray(row.menu_items)
@@ -243,15 +267,15 @@ export async function loadKitchenBoardData(
       role: params.actorRole,
     },
     kitchenMode:
-      settingsRes.data?.kitchen_mode === "thermal_printer"
+      settingsData?.kitchen_mode === "thermal_printer"
         ? "thermal_printer"
         : "screen_only",
     serviceMode:
-      settingsRes.data?.service_mode === "cafe_direct"
+      settingsData?.service_mode === "cafe_direct"
         ? "cafe_direct"
         : "waiter",
     kitchenQueueEtaEnabled: Boolean(
-      settingsRes.data?.kitchen_queue_eta_enabled ?? false,
+      settingsData?.kitchen_queue_eta_enabled ?? false,
     ),
     activeOrders,
     recentlyReadyOrders: recentlyReadyOrders.slice(0, 12),

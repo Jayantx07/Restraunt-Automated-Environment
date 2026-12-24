@@ -6,7 +6,6 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Bell,
   Check,
-  CheckCircle2,
   Clock,
   Gamepad2,
   Leaf,
@@ -724,6 +723,69 @@ export function GuestApp({
         />
       )}
 
+      {/* Full-screen blurry backdrop popup when Kitchen marks order Ready */}
+      <AnimatePresence>
+        {readyNotice && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-5 backdrop-blur-md"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-ready-dialog-title"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: 12 }}
+              transition={{ type: "spring", stiffness: 400, damping: 28 }}
+              data-testid="order-ready-banner"
+              className="relative w-full max-w-sm rounded-[30px] border border-white/45 bg-white/20 p-[5px] shadow-[0_24px_64px_rgba(0,0,0,0.34)] backdrop-blur-lg"
+            >
+              <div className="relative rounded-[25px] bg-white px-6 pt-8 pb-6 text-center">
+                <button
+                  type="button"
+                  onClick={() => setReadyNotice(null)}
+                  aria-label="Close"
+                  className="absolute right-4 top-4 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#F3F3F3] text-[#1E1E1E] transition hover:bg-[#EAEAEA]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-600 text-white shadow-[0_10px_24px_rgba(22,163,74,0.28)] ring-8 ring-emerald-50">
+                  <Check className="h-8 w-8 stroke-[2.8]" aria-hidden="true" />
+                </div>
+
+                <h2
+                  id="order-ready-dialog-title"
+                  className="mt-5 text-[22px] font-semibold tracking-[-0.025em] text-[#1E1E1E]"
+                >
+                  {dict.orderReadyTitle}
+                </h2>
+
+                <p className="mt-1.5 text-[14px] font-medium text-[#5A5A5A]">
+                  {readyNotice.itemsSummary}
+                </p>
+
+                <p className="mt-1 text-[12px] text-[#8C8C8C]">
+                  {data.table.label} · {dict.roundPrefix} {readyNotice.roundNo} ·{" "}
+                  {dict.orderReadySubtitle}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setReadyNotice(null)}
+                  className="mt-6 flex min-h-12 w-full cursor-pointer items-center justify-center rounded-full bg-[#1E1E1E] text-[14px] font-semibold text-white shadow-[0_8px_20px_rgba(30,30,30,0.18)] transition hover:bg-[#2A2A2A] active:scale-[0.98]"
+                >
+                  {dict.okButton}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <ToastBanner message={toast} />
       </div>
     );
@@ -766,7 +828,7 @@ export function GuestApp({
     activeTab === "welcome" ? "menu" : activeTab;
 
   return (
-    <div className="min-h-screen bg-[#F7F7F7] pb-28 text-[#1E1E1E]">
+    <div className="min-h-screen bg-[#F7F7F7] pb-32 text-[#1E1E1E]">
       <OfflineBanner variant="guest" />
 
       <div className="mx-auto w-full max-w-md px-4 pt-4 md:max-w-4xl md:px-6 lg:max-w-6xl">
@@ -861,31 +923,6 @@ export function GuestApp({
           {tableState === "bill_requested" && (
             <div className="rounded-2xl border border-[#1E1E1E]/10 bg-white px-3.5 py-2 text-[12px] font-semibold text-[#1E1E1E] shadow-2xs">
               {dict.billRequestedBanner}
-            </div>
-          )}
-          {readyNotice && (
-            <div
-              data-testid="order-ready-banner"
-              className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-[12px] text-emerald-900 shadow-2xs"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                <div className="min-w-0">
-                  <p className="font-bold">{dict.orderReadyTitle}</p>
-                  <p className="truncate text-[11px] text-emerald-800">
-                    {readyNotice.itemsSummary} · {dict.roundPrefix}{" "}
-                    {readyNotice.roundNo}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReadyNotice(null)}
-                aria-label="Dismiss"
-                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/80 text-emerald-800"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
             </div>
           )}
         </div>
@@ -1709,6 +1746,69 @@ export function GuestApp({
           onClose={() => setArcadeOpen(false)}
         />
       )}
+
+      {/* Full-screen blurry backdrop popup when Kitchen marks order Ready */}
+      <AnimatePresence>
+        {readyNotice && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-5 backdrop-blur-md"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="order-ready-dialog-title"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: 12 }}
+              transition={{ type: "spring", stiffness: 400, damping: 28 }}
+              data-testid="order-ready-banner"
+              className="relative w-full max-w-sm rounded-[30px] border border-white/45 bg-white/20 p-[5px] shadow-[0_24px_64px_rgba(0,0,0,0.34)] backdrop-blur-lg"
+            >
+              <div className="relative rounded-[25px] bg-white px-6 pt-8 pb-6 text-center">
+                <button
+                  type="button"
+                  onClick={() => setReadyNotice(null)}
+                  aria-label="Close"
+                  className="absolute right-4 top-4 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#F3F3F3] text-[#1E1E1E] transition hover:bg-[#EAEAEA]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+
+                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-600 text-white shadow-[0_10px_24px_rgba(22,163,74,0.28)] ring-8 ring-emerald-50">
+                  <Check className="h-8 w-8 stroke-[2.8]" aria-hidden="true" />
+                </div>
+
+                <h2
+                  id="order-ready-dialog-title"
+                  className="mt-5 text-[22px] font-semibold tracking-[-0.025em] text-[#1E1E1E]"
+                >
+                  {dict.orderReadyTitle}
+                </h2>
+
+                <p className="mt-1.5 text-[14px] font-medium text-[#5A5A5A]">
+                  {readyNotice.itemsSummary}
+                </p>
+
+                <p className="mt-1 text-[12px] text-[#8C8C8C]">
+                  {data.table.label} · {dict.roundPrefix} {readyNotice.roundNo} ·{" "}
+                  {dict.orderReadySubtitle}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setReadyNotice(null)}
+                  className="mt-6 flex min-h-12 w-full cursor-pointer items-center justify-center rounded-full bg-[#1E1E1E] text-[14px] font-semibold text-white shadow-[0_8px_20px_rgba(30,30,30,0.18)] transition hover:bg-[#2A2A2A] active:scale-[0.98]"
+                >
+                  {dict.okButton}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <ToastBanner message={toast} />
     </div>

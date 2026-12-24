@@ -130,4 +130,5 @@ export interface Dictionary {
   orderReadySubtitle: string;
   cafeSeatReadyHint: string;
   cafeNoWaiterNotice: string;
+  okButton: string;
 }

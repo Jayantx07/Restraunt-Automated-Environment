@@ -8,6 +8,7 @@ import {
 } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
+import { isMissingColumnError } from "@/backend/lib/schema-compat";
 import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import type { DishVariant } from "@/frontend/lib/guest-types";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
@@ -65,13 +66,25 @@ export async function POST(
   } = parsed.data;
 
   // Verify dish belongs to this restaurant and is available
-  const { data: menuItem, error: itemErr } = await supabase
+  let { data: menuItem, error: itemErr } = await supabase
     .from("menu_items")
     .select("id, name_en, price_paise, prep_time_minutes, variants, available")
     .eq("id", menuItemId)
     .eq("restaurant_id", ctx.restaurant.id)
     .eq("available", true)
     .maybeSingle();
+
+  if (itemErr && isMissingColumnError(itemErr)) {
+    const fb = await supabase
+      .from("menu_items")
+      .select("id, name_en, price_paise, variants, available")
+      .eq("id", menuItemId)
+      .eq("restaurant_id", ctx.restaurant.id)
+      .eq("available", true)
+      .maybeSingle();
+    menuItem = fb.data as typeof menuItem;
+    itemErr = fb.error;
+  }
 
   if (itemErr || !menuItem) {
     return jsonError("Dish not found or unavailable.", 404);
@@ -150,28 +163,42 @@ export async function POST(
     draftRoundId = createdRound.id;
   }
 
-  const { data: insertedItem, error: insertErr } = await supabase
+  const itemPayload = {
+    restaurant_id: ctx.restaurant.id,
+    round_id: draftRoundId,
+    menu_item_id: menuItem.id,
+    name_snapshot: menuItem.name_en,
+    price_paise_snapshot: unitPricePaise,
+    addons_paise_snapshot: addonsPaise,
+    addons_snapshot: addonsSnapshot,
+    prep_time_minutes_snapshot: Number(
+      (menuItem as { prep_time_minutes?: number }).prep_time_minutes ?? 10,
+    ),
+    qty,
+    variant: chosenVariant,
+    quick_requests: quickRequests,
+    notes: notes || null,
+    added_by: "guest",
+    guest_name: guestName?.trim() || null,
+  };
+
+  let { data: insertedItem, error: insertErr } = await supabase
     .from("order_items")
-    .insert({
-      restaurant_id: ctx.restaurant.id,
-      round_id: draftRoundId,
-      menu_item_id: menuItem.id,
-      name_snapshot: menuItem.name_en,
-      price_paise_snapshot: unitPricePaise,
-      addons_paise_snapshot: addonsPaise,
-      addons_snapshot: addonsSnapshot,
-      prep_time_minutes_snapshot: Number(
-        (menuItem as { prep_time_minutes?: number }).prep_time_minutes ?? 10,
-      ),
-      qty,
-      variant: chosenVariant,
-      quick_requests: quickRequests,
-      notes: notes || null,
-      added_by: "guest",
-      guest_name: guestName?.trim() || null,
-    })
+    .insert(itemPayload)
     .select("id")
     .single();
+
+  if (insertErr && isMissingColumnError(insertErr)) {
+    const { prep_time_minutes_snapshot: _omit, ...legacyPayload } = itemPayload;
+    void _omit;
+    const fbInsert = await supabase
+      .from("order_items")
+      .insert(legacyPayload)
+      .select("id")
+      .single();
+    insertedItem = fbInsert.data;
+    insertErr = fbInsert.error;
+  }
 
   if (insertErr || !insertedItem) {
     return jsonError("Could not add item to cart.", 500);

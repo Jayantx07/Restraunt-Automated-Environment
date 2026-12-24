@@ -132,4 +132,5 @@ export const ta: Dictionary = {
   orderReadySubtitle: "சமையலறையில் புதிதாகத் தயாரானது",
   cafeSeatReadyHint: "வரவேற்கிறோம்! உணவுகளைத் தேர்ந்தெடுத்து நேரடியாக சமையலறைக்கு அனுப்புங்கள்.",
   cafeNoWaiterNotice: "சுய-சேவை முறை · ஆர்டர்கள் நேரடியாக சமையலறைக்குச் செல்லும்.",
+  okButton: "OK",
 };
