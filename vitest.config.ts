@@ -29,11 +29,17 @@ function loadEnvLocal(): Record<string, string> {
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: [
+      "src/**/*.test.ts",
+      "frontend/**/*.test.ts",
+      "backend/**/*.test.ts",
+    ],
     env: loadEnvLocal(),
   },
   resolve: {
     alias: {
+      "@/frontend": path.resolve(__dirname, "./frontend"),
+      "@/backend": path.resolve(__dirname, "./backend"),
       "@": path.resolve(__dirname, "./src"),
     },
   },

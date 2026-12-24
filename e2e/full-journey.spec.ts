@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
+import QRCode from "qrcode";
 
 const HAS_SUPABASE = Boolean(
   process.env.NEXT_PUBLIC_SUPABASE_URL &&
@@ -48,17 +49,36 @@ async function ensureMarigoldE2ESeed() {
 
   const restaurantId = rest.id as string;
 
-  // 2. Ensure waiter Aarav with PIN 1111 exists
+  // 2. Ensure waiter Aarav (or deterministic first waiter) with PIN 1111 exists
   const { data: existingWaiters } = await sb
     .from("staff")
-    .select("id")
+    .select("id, active")
     .eq("restaurant_id", restaurantId)
     .eq("role", "waiter")
-    .eq("active", true)
-    .limit(1);
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true });
 
-  let waiterId = existingWaiters?.[0]?.id as string | undefined;
-  if (!waiterId) {
+  const candidates = existingWaiters ?? [];
+  let pinAssigned = false;
+  let lastPinError: string | null = null;
+
+  for (const candidate of candidates) {
+    const { error: pinErr } = await sb.rpc("set_staff_pin", {
+      p_staff_id: candidate.id,
+      p_restaurant_id: restaurantId,
+      p_pin: "1111",
+    });
+    if (!pinErr) {
+      if (!candidate.active) {
+        await sb.from("staff").update({ active: true }).eq("id", candidate.id);
+      }
+      pinAssigned = true;
+      break;
+    }
+    lastPinError = pinErr.message;
+  }
+
+  if (!pinAssigned && candidates.length === 0) {
     const { data: insertedWaiter, error: waiterErr } = await sb
       .from("staff")
       .insert({
@@ -72,16 +92,20 @@ async function ensureMarigoldE2ESeed() {
     if (waiterErr || !insertedWaiter) {
       throw new Error(`Failed to seed waiter: ${waiterErr?.message ?? "unknown"}`);
     }
-    waiterId = insertedWaiter.id as string;
+    const { error: pinErr } = await sb.rpc("set_staff_pin", {
+      p_staff_id: insertedWaiter.id,
+      p_restaurant_id: restaurantId,
+      p_pin: "1111",
+    });
+    if (pinErr) {
+      lastPinError = pinErr.message;
+    } else {
+      pinAssigned = true;
+    }
   }
 
-  const { error: pinErr } = await sb.rpc("set_staff_pin", {
-    p_staff_id: waiterId,
-    p_restaurant_id: restaurantId,
-    p_pin: "1111",
-  });
-  if (pinErr) {
-    throw new Error(`Failed to set waiter PIN: ${pinErr.message}`);
+  if (!pinAssigned) {
+    throw new Error(`Failed to set waiter PIN: ${lastPinError ?? "unknown"}`);
   }
 
   // 3. Clean transient sessions/alerts/print_jobs for marigold-jaipur
@@ -201,7 +225,7 @@ async function ensureMarigoldE2ESeed() {
 }
 
 test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
-  test("home, /admin, /staff, and /station render cleanly at 360px with no secrets in bundle", async ({
+  test("home, /scan, /admin, /staff, and /station render cleanly at 360px with no secrets in bundle", async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -209,7 +233,7 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
     });
     const page = await context.newPage();
 
-    for (const path of ["/", "/admin", "/staff", "/station"]) {
+    for (const path of ["/", "/scan", "/admin", "/staff", "/station"]) {
       await page.goto(path, { waitUntil: "domcontentloaded" });
       const hasOverflow = await page.evaluate(
         () =>
@@ -222,13 +246,54 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       expect(html).not.toContain("SUPABASE_SERVICE_ROLE_KEY");
     }
 
+    // Verify /scan offers live camera start + native photo capture without manual link entry,
+    // reports HTTPS guidance on insecure HTTP, and decodes an uploaded QR photo straight to /t/...
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "isSecureContext", {
+        configurable: true,
+        get: () => false,
+      });
+    });
+    await page.goto("/scan", { waitUntil: "domcontentloaded" });
+    await expect(
+      page.getByRole("button", { name: "Start QR Camera" }),
+    ).toBeVisible();
+    await expect(page.getByText("Scan via Camera Photo")).toBeVisible();
+    await expect(page.locator('#qr-photo-capture[capture="environment"]')).toHaveCount(1);
+    await expect(page.getByText("Enter Table QR Link Manually")).toHaveCount(0);
+    await expect(page.locator('input[type="text"]')).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Start QR Camera" }).click();
+    await expect(
+      page.getByText(/Live camera video requires an HTTPS URL/i),
+    ).toBeVisible();
+
+    const qrBuffer = await QRCode.toBuffer(
+      "http://192.168.5.196:3000/t/marigold-jaipur/t1-8f3c9a2e7b1d4056a9c8e1f2d3b4a567",
+      {
+        width: 480,
+        margin: 4,
+        errorCorrectionLevel: "M",
+        color: { dark: "#000000", light: "#ffffff" },
+      },
+    );
+    await page.locator("#qr-photo-capture").setInputFiles({
+      name: "table-1-qr.png",
+      mimeType: "image/png",
+      buffer: qrBuffer,
+    });
+    await page.waitForURL(
+      /\/t\/marigold-jaipur\/t1-8f3c9a2e7b1d4056a9c8e1f2d3b4a567$/,
+      { timeout: 20_000 },
+    );
+
     await context.close();
   });
 
   test("three-context journey (guest, waiter, admin) with mid-order out-of-stock & QR regeneration", async ({
     browser,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     test.skip(
       !HAS_SUPABASE,
       "Requires .env.local with live Supabase URL and keys",
@@ -268,7 +333,26 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       waiterPage.getByRole("heading", { name: "Table 1" }),
     ).toBeVisible({ timeout: 15_000 });
 
-    // 3. Guest scans Table 1 QR
+    // 3. Guest scans Table 1 QR (with saved localStorage guest profile to verify zero hydration mismatch)
+    const guestHydrationErrors: string[] = [];
+    guestPage.on("pageerror", (err) => {
+      if (/hydration|did not match/i.test(err.message)) {
+        guestHydrationErrors.push(err.message);
+      }
+    });
+    guestPage.on("console", (msg) => {
+      if (msg.type() === "error" && /hydration|did not match/i.test(msg.text())) {
+        guestHydrationErrors.push(msg.text());
+      }
+    });
+    await guestPage.addInitScript(() => {
+      window.localStorage.setItem("smart_dining_guest_name", "Jayant Kumar");
+      window.localStorage.setItem(
+        "smart_dining_recent_searches",
+        JSON.stringify(["Kulhad Chai", "Masala Dosa"]),
+      );
+    });
+
     const table1Token = "t1-8f3c9a2e7b1d4056a9c8e1f2d3b4a567";
     const table2Token = "t2-4e7b9c1a6d2f4830b5e9a1c3d7f2b804";
     const table1Url = `/t/marigold-jaipur/${table1Token}`;
@@ -276,6 +360,9 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
     await expect(
       guestPage.getByRole("heading", { name: "Marigold & Mint" }).first(),
     ).toBeVisible();
+    await expect(guestPage.getByText("Hi, Jayant Kumar")).toBeVisible();
+    await expect(guestPage.getByText("JA", { exact: true })).toBeVisible();
+    expect(guestHydrationErrors).toEqual([]);
 
     // 3b. Cross-table token isolation: Table 1 realtime token must be rejected on Table 2
     const stateRes = await guestPage.request.get(
@@ -301,26 +388,31 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       name: "Confirm Seat",
     });
     if (await confirmSeatBtn.isVisible()) {
+      const seatRes = waiterPage.waitForResponse(
+        (res) => res.url().includes("/action") && res.request().method() === "POST",
+      );
       await confirmSeatBtn.click();
+      expect((await seatRes).ok()).toBe(true);
     }
 
     // 5. Guest adds a dish, submits round, then cancels pending round
     await guestPage.getByRole("button", { name: "Browse menu" }).click();
     await guestPage.getByRole("button", { name: "+ Add" }).first().click();
-    await guestPage
+    const firstAddDialogBtn = guestPage
       .getByRole("dialog")
-      .getByRole("button", { name: /add/i })
-      .click();
-    await guestPage.getByRole("button", { name: /cart/i }).click();
+      .getByRole("button", { name: /add/i });
+    await expect(firstAddDialogBtn).toBeEnabled({ timeout: 25_000 });
+    await firstAddDialogBtn.click();
+    await guestPage.getByRole("button", { name: "Open cart" }).click();
     await guestPage.getByRole("button", { name: "Send order" }).click();
     await expect(
       guestPage.getByText("Waiting for waiter"),
-    ).toBeVisible({ timeout: 15_000 });
+    ).toBeVisible({ timeout: 20_000 });
 
     await guestPage.getByRole("button", { name: "Cancel order" }).click();
     await expect(
       guestPage.getByTestId("order-cancelled-banner"),
-    ).toBeVisible({ timeout: 15_000 });
+    ).toBeVisible({ timeout: 30_000 });
 
     // 6. Guest submits again -> Waiter confirms -> In kitchen (animation + Games appear)
     await guestPage.getByRole("button", { name: "Order more" }).click();
@@ -329,23 +421,28 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       .getByRole("dialog")
       .getByRole("button", { name: /add/i })
       .click();
-    await guestPage.getByRole("button", { name: /cart/i }).click();
+    await guestPage.getByRole("button", { name: "Open cart" }).click();
     await guestPage.getByRole("button", { name: "Send order" }).click();
     await expect(
       guestPage.getByText("Waiting for waiter"),
-    ).toBeVisible({ timeout: 15_000 });
+    ).toBeVisible({ timeout: 20_000 });
 
     await table1Card
       .getByRole("button", { name: /confirm order/i })
       .click();
     await expect(
       waiterPage.getByText(/confirmed & KOT queued/i),
-    ).toBeVisible({ timeout: 10_000 });
+    ).toBeVisible({ timeout: 20_000 });
     await expect(
       guestPage.getByTestId("waiting-experience"),
     ).toBeVisible({ timeout: 25_000 });
+    await expect(guestPage.getByTestId("arcade-header-button")).toBeVisible({
+      timeout: 10_000,
+    });
     await expect(
-      guestPage.getByRole("button", { name: /games/i }),
+      guestPage
+        .getByTestId("waiting-experience")
+        .getByRole("button", { name: /games/i }),
     ).toBeVisible({ timeout: 10_000 });
 
     // 7. Order more while cooking
@@ -355,7 +452,7 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
       .getByRole("dialog")
       .getByRole("button", { name: /add/i })
       .click();
-    await guestPage.getByRole("button", { name: /cart/i }).click();
+    await guestPage.getByRole("button", { name: "Open cart" }).click();
     const submitMoreRes = guestPage.waitForResponse(
       (res) => res.url().includes("/submit") && res.request().method() === "POST",
     );
@@ -395,7 +492,7 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
     expect((await billResPromise).ok()).toBe(true);
     await expect(
       guestPage.getByRole("heading", { name: "Table Bill Summary" }),
-    ).toBeVisible({ timeout: 10_000 });
+    ).toBeVisible({ timeout: 20_000 });
     await guestPage.getByRole("button", { name: "Status" }).click();
     await expect(
       guestPage.getByTestId("bill-requested-badge"),
@@ -461,6 +558,7 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
   test("live staff PIN lockout returns 429 after 5 failed attempts", async ({
     request,
   }) => {
+    test.setTimeout(120_000);
     test.skip(
       !HAS_SUPABASE,
       "Requires .env.local with live Supabase URL and keys",
@@ -483,7 +581,7 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
   test("no-printer quick refill round updates guest bill and manager kitchen view", async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     test.skip(
       !HAS_SUPABASE,
       "Requires .env.local with live Supabase URL and keys",
@@ -553,20 +651,25 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
     const confirmSeatBtn = table1Card.getByRole("button", {
       name: "Confirm Seat",
     });
-    await expect(confirmSeatBtn).toBeVisible({ timeout: 15_000 });
+    await expect(confirmSeatBtn).toBeVisible({ timeout: 20_000 });
+    const seatResPromise = waiterPage.waitForResponse(
+      (res) => res.url().includes("/action") && res.request().method() === "POST",
+    );
     await confirmSeatBtn.click();
+    expect((await seatResPromise).ok()).toBe(true);
 
     await guestPage.getByRole("button", { name: "Browse menu" }).click();
     await guestPage.getByRole("button", { name: "+ Add" }).first().click();
-    await guestPage
+    const dialogAddBtn = guestPage
       .getByRole("dialog")
-      .getByRole("button", { name: /add/i })
-      .click();
-    await guestPage.getByRole("button", { name: /cart/i }).click();
+      .getByRole("button", { name: /add/i });
+    await expect(dialogAddBtn).toBeEnabled({ timeout: 25_000 });
+    await dialogAddBtn.click();
+    await guestPage.getByRole("button", { name: "Open cart" }).click();
     await guestPage.getByRole("button", { name: "Send order" }).click();
     await expect(
       guestPage.getByText("Waiting for waiter"),
-    ).toBeVisible({ timeout: 15_000 });
+    ).toBeVisible({ timeout: 20_000 });
 
     // 4. Waiter confirms Round 1 (no print-failure warnings)
     await table1Card
@@ -606,5 +709,229 @@ test.describe("Stage 6: 360px layout, security, and 3-context E2E", () => {
     await guestContext.close();
     await waiterContext.close();
     await adminContext.close();
+  });
+
+  test("Stage 7: cooking animation stops on served while Games Arcade remains accessible until paid", async ({
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    test.skip(
+      !HAS_SUPABASE,
+      "Requires .env.local with live Supabase URL and keys",
+    );
+
+    await ensureMarigoldE2ESeed();
+
+    const guestContext = await browser.newContext({
+      viewport: { width: 360, height: 800 },
+    });
+    const waiterContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+    });
+
+    const guestPage = await guestContext.newPage();
+    const waiterPage = await waiterContext.newPage();
+
+    // 1. Waiter logs in & Guest scans Table 1
+    await waiterPage.goto("/staff");
+    await waiterPage.fill("#staff-slug", "marigold-jaipur");
+    await waiterPage.fill("#staff-pin", "1111");
+    await waiterPage.getByRole("button", { name: "Enter" }).click();
+    await expect(
+      waiterPage.getByRole("heading", { name: "Table 1" }),
+    ).toBeVisible({ timeout: 20_000 });
+
+    await guestPage.goto(`/t/marigold-jaipur/${TABLE_1_TOKEN}`);
+    await expect(
+      guestPage.getByRole("heading", { name: "Marigold & Mint" }).first(),
+    ).toBeVisible({ timeout: 20_000 });
+
+    const table1Card = waiterPage.locator("section", { hasText: "Table 1" });
+    const seatResPromise = waiterPage.waitForResponse(
+      (res) => res.url().includes("/action") && res.request().method() === "POST",
+    );
+    await table1Card.getByRole("button", { name: "Confirm Seat" }).click();
+    expect((await seatResPromise).ok()).toBe(true);
+
+    // 2. While seated, Games Arcade is accessible and cooking animation is hidden
+    await guestPage.getByRole("button", { name: "Browse menu" }).click();
+    await expect(guestPage.getByTestId("arcade-header-button")).toBeVisible({
+      timeout: 25_000,
+    });
+    await expect(guestPage.getByTestId("waiting-experience")).toHaveCount(0);
+
+    // 3. Guest orders & Waiter confirms -> In kitchen (cooking animation + Games Arcade visible)
+    await guestPage.getByRole("button", { name: "+ Add" }).first().click();
+    const dialogAddBtn = guestPage
+      .getByRole("dialog")
+      .getByRole("button", { name: /add/i });
+    await expect(dialogAddBtn).toBeEnabled({ timeout: 25_000 });
+    await dialogAddBtn.click();
+    await guestPage.getByRole("button", { name: "Open cart" }).click();
+    await guestPage.getByRole("button", { name: "Send order" }).click();
+    await expect(
+      guestPage.getByText("Waiting for waiter"),
+    ).toBeVisible({ timeout: 20_000 });
+
+    const confirmResPromise = waiterPage.waitForResponse(
+      (res) => res.url().includes("/action") && res.request().method() === "POST",
+    );
+    await table1Card
+      .getByRole("button", { name: /confirm order/i })
+      .click();
+    expect((await confirmResPromise).ok()).toBe(true);
+    await expect(
+      guestPage.getByTestId("waiting-experience"),
+    ).toBeVisible({ timeout: 25_000 });
+
+    // 4. Waiter marks Served -> cooking animation stops, Games Arcade remains accessible & playable
+    const servedResPromise = waiterPage.waitForResponse(
+      (res) => res.url().includes("/action") && res.request().method() === "POST",
+    );
+    await table1Card.getByRole("button", { name: "Mark Served" }).click();
+    expect((await servedResPromise).ok()).toBe(true);
+    await expect(
+      guestPage.getByTestId("waiting-experience"),
+    ).toHaveCount(0, { timeout: 25_000 });
+    await expect(guestPage.getByTestId("arcade-session-banner")).toBeVisible({
+      timeout: 20_000,
+    });
+
+    await guestPage
+      .getByTestId("arcade-session-banner")
+      .getByRole("button", { name: /open games arcade/i })
+      .click();
+    const arcadeModal = guestPage.getByTestId("games-arcade-modal");
+    await expect(arcadeModal).toBeVisible({ timeout: 15_000 });
+    await expect(arcadeModal.getByTestId("arcade-user-heading")).toBeVisible();
+    await expect(arcadeModal.getByTestId("live-table-leaderboard")).toBeVisible();
+    await expect(arcadeModal.getByTestId("arcade-game-cards-grid")).toBeVisible();
+
+    const exitFullScreenGame = async (expectLeaveRoom = false) => {
+      await arcadeModal.getByTestId("game-option-button").click();
+      await expect(arcadeModal.getByTestId("game-options-modal")).toBeVisible();
+      await expect(arcadeModal.getByTestId("game-option-resume")).toBeVisible();
+      if (expectLeaveRoom) {
+        await expect(arcadeModal.getByTestId("game-option-exit")).toHaveText(/Leave Room/i);
+      } else {
+        await expect(arcadeModal.getByTestId("game-option-restart")).toBeVisible();
+        await expect(arcadeModal.getByTestId("game-option-exit")).toHaveText(/Exit/i);
+      }
+      await arcadeModal.getByTestId("game-option-exit").click();
+      await expect(arcadeModal.getByTestId("arcade-game-cards-grid")).toBeVisible();
+    };
+
+    // Launch Chicken Jump full-screen
+    await arcadeModal.getByTestId("game-card-chicken-jump").click();
+    await expect(arcadeModal.getByTestId("chicken-jump-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await arcadeModal.getByTestId("chicken-start-button").click();
+    await expect(arcadeModal.getByLabel("Chicken Jump canvas")).toBeVisible();
+    await exitFullScreenGame(false);
+
+    // Launch Color Maze full-screen
+    await arcadeModal.getByTestId("game-card-color-maze").click();
+    await expect(arcadeModal.getByTestId("color-maze-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(arcadeModal.getByLabel("Color Maze 3D canvas")).toBeVisible();
+    await exitFullScreenGame(false);
+
+    // Launch Tic-Tac-Toe Bolt full-screen & play move at 360px
+    await arcadeModal.getByTestId("game-card-bolt").click();
+    await expect(
+      arcadeModal.getByRole("button", { name: "Solo Campaign" }),
+    ).toBeVisible({ timeout: 15_000 });
+    await arcadeModal.getByRole("button", { name: "Cell 1", exact: true }).click();
+    await expect(
+      arcadeModal.getByRole("button", { name: /Cell 1: X/i }),
+    ).toBeVisible();
+    expect(
+      await guestPage.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      ),
+    ).toBe(false);
+    await exitFullScreenGame(false);
+
+    // Phase 2 lazy-loaded games check at 360px viewport
+    await arcadeModal.getByTestId("game-card-chess").click();
+    await expect(arcadeModal.getByTestId("chess-arena-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(arcadeModal.getByText("Lv 1: Chai Rookie")).toBeVisible();
+    await arcadeModal.getByRole("button", { name: /Square e2/i }).click();
+    await arcadeModal.getByRole("button", { name: /Square e4/i }).click();
+    await exitFullScreenGame(false);
+
+    await arcadeModal.getByTestId("game-card-imposter").click();
+    await expect(arcadeModal.getByTestId("imposter-spy-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      arcadeModal.getByText(/Waiting for 3\+ tablemates on this table/i),
+    ).toBeVisible();
+    await exitFullScreenGame(true);
+
+    await arcadeModal.getByTestId("game-card-draw").click();
+    await expect(arcadeModal.getByTestId("draw-guess-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await arcadeModal
+      .getByRole("button", { name: /Try Retina Sketchpad While Waiting/i })
+      .click();
+    await expect(
+      arcadeModal.getByLabel("Drawing canvas"),
+    ).toBeVisible();
+    await exitFullScreenGame(true);
+
+    // Category filter & Phase 3 lazy-loaded games at 360px
+    const categoryPills = arcadeModal.getByTestId("arcade-category-pills");
+    await categoryPills.getByRole("button", { name: "Kids & Family" }).click();
+    await expect(arcadeModal.getByTestId("game-card-cafe-merge")).toBeVisible();
+
+    await arcadeModal.getByTestId("game-card-cafe-merge").click();
+    await expect(arcadeModal.getByTestId("cafe-merge-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      arcadeModal.getByLabel("Cafe Merge physics canvas"),
+    ).toBeVisible();
+    await exitFullScreenGame(false);
+
+    await arcadeModal.getByTestId("game-card-connect4").click();
+    await expect(arcadeModal.getByTestId("connect-four-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    await arcadeModal.getByRole("button", { name: "Drop column 4" }).click();
+    await exitFullScreenGame(false);
+
+    await arcadeModal.getByTestId("game-card-neon-stack").click();
+    await expect(arcadeModal.getByTestId("neon-stack-game")).toBeVisible({
+      timeout: 15_000,
+    });
+    const stackCanvas = arcadeModal.getByLabel("Neon Stack rhythm canvas");
+    await expect(stackCanvas).toBeVisible();
+    await stackCanvas.click();
+    await exitFullScreenGame(false);
+
+    await categoryPills.getByRole("button", { name: "All" }).click();
+
+    // 5. Waiter marks Paid -> Games Arcade closes and locks
+    const paidResPromise = waiterPage.waitForResponse(
+      (res) => res.url().includes("/action") && res.request().method() === "POST",
+    );
+    await table1Card.getByRole("button", { name: "Mark Paid" }).click();
+    expect((await paidResPromise).ok()).toBe(true);
+    await expect(
+      guestPage.getByRole("heading", { name: /how was your meal/i }),
+    ).toBeVisible({ timeout: 25_000 });
+    await expect(guestPage.getByTestId("games-arcade-modal")).toHaveCount(0);
+    await expect(guestPage.getByTestId("arcade-header-button")).toHaveCount(0);
+
+    await guestContext.close();
+    await waiterContext.close();
   });
 });

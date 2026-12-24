@@ -15,3 +15,20 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Smart Dining OS — Core Hard Rules
+
+1. **No in-app payments**: Guests browse, order, and request the bill; final payment is settled at the counter/table and marked `paid` by waiter/admin.
+2. **Honest status, no timers or ETAs**: Guest order status maps strictly to `Waiting for waiter` (`order_pending`) -> `In kitchen` (`in_kitchen`) -> `Served` (`served`), derived honestly from active rounds (`bill_requested` and `paid` are badges). Never expose countdown timers, ETAs, or estimated prep durations.
+3. **Waiter confirmation before kitchen**: Guest orders enter `order_pending` and require waiter confirmation (`confirmed`) before queuing KOT print jobs (`kot` or `void`). Removing or reducing items from `confirmed` or `served` rounds requires a mandatory removal reason.
+4. **Shared live table cart**: Guests at the same table share the active session's draft round in real time via signed-token SSE (`/events`) and server-validated API routes.
+5. **Multi-tenant RLS & isolation**: Every restaurant row carries `restaurant_id`. Never allow `anon` or non-staff accounts to read/write restaurant, staff, table, or order rows; all guest operations run through server routes validating `tableToken` + `restaurant_id`.
+6. **Veg / Non-Veg required & Integer Paise**: Every dish requires `veg: boolean`. All currency values, discounts, and totals are stored and computed in integer paise (`₹` Indian formatting).
+7. **Audit log & neutral ratings**: Key actions are recorded in `audit_log`. Post-payment star ratings and Google review links must stay completely neutral and never gated on star ratings, coupons, or rewards.
+
+## Stage 7 — Guest Cooking Animation & Games Arcade Rules
+
+- **Cooking animation gating**: The kitchen cooking animation appears **ONLY** while `guestStatus === "in_kitchen"` and stops/unmounts immediately on `served` (and `paid` / `empty`).
+- **Games Arcade availability**: The lazy-loaded Games Arcade (`next/dynamic(..., { ssr: false })`) stays accessible throughout the active table session (`seated`, `order_pending`, `in_kitchen`, `served`, `bill_requested`) and locks/closes automatically when the session ends (`paid` / `empty`) or before seat confirmation (`scanned`).
+- **No-login ordering & isolated Gamer Accounts**: Ordering food remains 100% login-free. An optional Gamer Account (Supabase Auth backed by `player_profiles` and `player_game_progress` with strict `auth.uid()` RLS) is permitted strictly inside the Arcade for saving game XP, levels, and boss progress. It is never tied to food coupons, discounts, or restaurant rewards, and has zero access to restaurant/staff/admin tables.
+- **Scoped table multiplayer**: Live 1v1 table multiplayer uses Supabase Realtime Broadcast + Presence scoped to `game:session:{session_id}` **only while the Arcade modal is open** (unsubscribing immediately on close, with zero database writes per game move).
