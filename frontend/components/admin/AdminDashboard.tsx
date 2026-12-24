@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -14,19 +15,62 @@ import {
   Users,
   UtensilsCrossed,
 } from "lucide-react";
-import { KitchenTab } from "@/frontend/components/admin/KitchenTab";
 import { LiveBoardTab } from "@/frontend/components/admin/LiveBoardTab";
-import { MenuTab } from "@/frontend/components/admin/MenuTab";
-import { OffersTab } from "@/frontend/components/admin/OffersTab";
-import { SettingsTab } from "@/frontend/components/admin/SettingsTab";
-import { StaffTab } from "@/frontend/components/admin/StaffTab";
-import { TablesQrTab } from "@/frontend/components/admin/TablesQrTab";
-import { TodayTab } from "@/frontend/components/admin/TodayTab";
 import { AppHeader } from "@/frontend/components/ui/AppHeader";
 import { IconCircleButton } from "@/frontend/components/ui/IconCircleButton";
 import { ToastBanner } from "@/frontend/components/ui/ToastBanner";
 import type { AdminDashboardBootstrap } from "@/backend/lib/admin-types";
 import { createSupabaseBrowserClient } from "@/frontend/lib/supabase/client";
+
+const TabFallback = () => (
+  <div className="shadow-card rounded-[28px] border border-[#EFEFEF] bg-white p-10 text-center text-[13px] text-[#8C8C8C]">
+    Loading section...
+  </div>
+);
+
+const LazyKitchenTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/KitchenTab").then(
+      (mod) => mod.KitchenTab,
+    ),
+  { loading: TabFallback },
+);
+const LazyTodayTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/TodayTab").then((mod) => mod.TodayTab),
+  { loading: TabFallback },
+);
+const LazyMenuTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/MenuTab").then((mod) => mod.MenuTab),
+  { loading: TabFallback },
+);
+const LazyOffersTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/OffersTab").then(
+      (mod) => mod.OffersTab,
+    ),
+  { loading: TabFallback },
+);
+const LazyTablesQrTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/TablesQrTab").then(
+      (mod) => mod.TablesQrTab,
+    ),
+  { loading: TabFallback },
+);
+const LazyStaffTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/StaffTab").then((mod) => mod.StaffTab),
+  { loading: TabFallback },
+);
+const LazySettingsTab = dynamic(
+  () =>
+    import("@/frontend/components/admin/SettingsTab").then(
+      (mod) => mod.SettingsTab,
+    ),
+  { loading: TabFallback },
+);
 
 type AdminTabId =
   | "live"
@@ -62,128 +106,93 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
   const [data, setData] = useState<AdminDashboardBootstrap>(initialData);
   const [activeTab, setActiveTab] = useState<AdminTabId>("live");
   const [toast, setToast] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3500);
   }, []);
 
-  const refreshData = useCallback(async () => {
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
-    try {
-      const res = await fetch("/api/admin/bootstrap", { cache: "no-store" });
-      if (res.status === 401) {
-        router.refresh();
-        return;
+  const refreshData = useCallback(
+    async (lite = false) => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      try {
+        const res = await fetch(
+          lite ? "/api/admin/bootstrap?lite=1" : "/api/admin/bootstrap",
+          { cache: "no-store" },
+        );
+        if (res.status === 401) {
+          router.refresh();
+          return;
+        }
+        if (res.ok) {
+          const next = (await res.json()) as AdminDashboardBootstrap;
+          setData((prev) => ({
+            ...next,
+            categories:
+              next.lite && prev.categories.length > 0
+                ? prev.categories
+                : next.categories,
+            menuItems:
+              next.lite && prev.menuItems.length > 0
+                ? prev.menuItems
+                : next.menuItems,
+            addons:
+              next.lite && prev.addons.length > 0 ? prev.addons : next.addons,
+            offers:
+              next.lite && prev.offers.length > 0 && next.offers.length === 0
+                ? prev.offers
+                : next.offers,
+          }));
+        }
+      } catch {
+        // Ignore transient offline / aborted background polling errors
+      } finally {
+        inFlightRef.current = false;
       }
-      if (res.ok) {
-        const next = (await res.json()) as AdminDashboardBootstrap;
-        setData(next);
-      }
-    } catch {
-      // Ignore transient offline / aborted background polling errors
-    }
-  }, [router]);
+    },
+    [router],
+  );
+
+  const refreshFull = useCallback(() => refreshData(false), [refreshData]);
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
-    if (!supabase) return;
+    const channelName = data.realtimeStaffChannel;
+    if (!supabase || !channelName) return;
 
-    const restId = data.restaurant.id;
     const channel = supabase
-      .channel(`admin-board-${restId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "table_sessions",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "staff_alerts",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "audit_log",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "order_rounds",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "order_items",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "menu_items",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "offers",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "ratings",
-          filter: `restaurant_id=eq.${restId}`,
-        },
-        () => void refreshData(),
-      )
+      .channel(channelName)
+      .on("broadcast", { event: "sync" }, ({ payload }) => {
+        const scope = (payload as { scope?: string } | undefined)?.scope;
+        void refreshData(scope !== "menu");
+      })
       .subscribe();
 
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshData(true);
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+
     return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
       void supabase.removeChannel(channel);
     };
-  }, [data.restaurant.id, refreshData]);
+  }, [data.realtimeStaffChannel, refreshData]);
 
   useEffect(() => {
     if (activeTab !== "kitchen" && activeTab !== "live") return;
     const timer = setInterval(() => {
-      void refreshData();
-    }, 10_000);
+      if (document.visibilityState === "visible") {
+        void refreshData(true);
+      }
+    }, 20_000);
     return () => clearInterval(timer);
   }, [activeTab, refreshData]);
 
@@ -236,7 +245,7 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
                     onClick={() => {
                       setActiveTab(tab.id);
                       if (tab.id === "kitchen" || tab.id === "live") {
-                        void refreshData();
+                        void refreshData(true);
                       }
                     }}
                     className={`relative flex min-h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold transition-colors ${
@@ -260,13 +269,7 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
                       <Icon className="h-3.5 w-3.5 shrink-0" />
                       <span className="whitespace-nowrap">{tab.label}</span>
                       {alertBadge !== null && (
-                        <span
-                          className={`ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold ${
-                            active
-                              ? "bg-[#F55905] text-white"
-                              : "bg-[#F55905] text-white"
-                          }`}
-                        >
+                        <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[#F55905] px-1 text-[10px] font-bold text-white">
                           {alertBadge}
                         </span>
                       )}
@@ -298,57 +301,64 @@ export function AdminDashboard({ initialData }: AdminDashboardProps) {
             )}
 
             {activeTab === "kitchen" && (
-              <KitchenTab
+              <LazyKitchenTab
                 kitchenOrders={data.kitchenOrders}
+                kitchenBatches={data.kitchenBatches}
                 kitchenMode={data.settings.kitchen_mode}
+                serviceMode={data.settings.service_mode}
+                kitchenQueueEtaEnabled={
+                  data.settings.kitchen_queue_eta_enabled
+                }
+                onRefresh={() => refreshData(true)}
+                onToast={showToast}
               />
             )}
 
-            {activeTab === "today" && <TodayTab today={data.today} />}
+            {activeTab === "today" && <LazyTodayTab today={data.today} />}
 
             {activeTab === "menu" && (
-              <MenuTab
+              <LazyMenuTab
                 categories={data.categories}
                 menuItems={data.menuItems}
                 addons={data.addons}
-                onRefresh={refreshData}
+                onRefresh={refreshFull}
                 onToast={showToast}
               />
             )}
 
             {activeTab === "offers" && (
-              <OffersTab
+              <LazyOffersTab
                 offers={data.offers}
                 categories={data.categories}
                 menuItems={data.menuItems}
-                onRefresh={refreshData}
+                onRefresh={refreshFull}
                 onToast={showToast}
               />
             )}
 
             {activeTab === "tables" && (
-              <TablesQrTab
+              <LazyTablesQrTab
                 restaurantName={data.restaurant.name}
                 restaurantSlug={data.restaurant.slug}
                 tables={data.tables}
-                onRefresh={refreshData}
+                onRefresh={refreshFull}
                 onToast={showToast}
               />
             )}
 
             {activeTab === "staff" && (
-              <StaffTab
+              <LazyStaffTab
                 staff={data.staff}
-                onRefresh={refreshData}
+                onRefresh={refreshFull}
                 onToast={showToast}
               />
             )}
 
             {activeTab === "settings" && (
-              <SettingsTab
+              <LazySettingsTab
                 restaurant={data.restaurant}
                 settings={data.settings}
-                onRefresh={refreshData}
+                onRefresh={refreshFull}
                 onToast={showToast}
               />
             )}

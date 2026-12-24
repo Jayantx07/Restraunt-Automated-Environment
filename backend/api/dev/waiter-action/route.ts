@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { transitionTableState, type TableState } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import {
   appendAuditLog,
   getOrCreateActiveSession,
@@ -8,6 +9,7 @@ import {
 } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { createPrintJobForRound } from "@/backend/lib/printing/kot-service";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
 const devActionSchema = z.object({
@@ -132,13 +134,22 @@ export async function POST(request: NextRequest) {
       .eq("status", "confirmed");
   }
 
-  await appendAuditLog(supabase, {
-    restaurantId: ctx.restaurant.id,
-    sessionId: session.id,
-    actorType: "waiter",
-    actorId: "dev-waiter",
-    action: `dev_${action}`,
-    details: { fromState: session.state, toState: transition.nextState },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(supabase, {
+        restaurantId: ctx.restaurant.id,
+        sessionId: session.id,
+        actorType: "waiter",
+        actorId: "dev-waiter",
+        action: `dev_${action}`,
+        details: { fromState: session.state, toState: transition.nextState },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: ctx.restaurant.id,
+        sessionId: session.id,
+        scope: action === "mark_served" ? "order_ready" : "tables",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true, state: transition.nextState });

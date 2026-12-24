@@ -127,4 +127,10 @@ export const en: Dictionary = {
   searchDishesPlaceholder: "Search for foods...",
   recentSearchesLabel: "Recent Searches",
   allCategoriesLabel: "All",
+  estimatedPrepPrefix: "Estimated wait:",
+  minutesUnit: "min",
+  orderReadyTitle: "Your order is ready!",
+  orderReadySubtitle: "Prepared fresh in the kitchen",
+  cafeSeatReadyHint: "Welcome! Pick dishes and send directly to the kitchen.",
+  cafeNoWaiterNotice: "Self-service mode · Orders go straight to the kitchen.",
 };

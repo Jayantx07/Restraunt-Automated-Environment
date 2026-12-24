@@ -6,12 +6,14 @@ import {
   transitionTableState,
   type OrderRoundStatus,
 } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
 const cancelRoundSchema = z.object({
@@ -84,32 +86,32 @@ export async function POST(
 
   const nowIso = new Date().toISOString();
 
-  await supabase
-    .from("order_rounds")
-    .update({
-      status: "cancelled",
-      cancelled_at: nowIso,
-      cancel_reason: reason,
-      cancelled_by: "guest",
-    })
-    .eq("id", pendingRound.id)
-    .eq("restaurant_id", ctx.restaurant.id);
+  await Promise.all([
+    supabase
+      .from("order_rounds")
+      .update({
+        status: "cancelled",
+        cancelled_at: nowIso,
+        cancel_reason: reason,
+        cancelled_by: "guest",
+      })
+      .eq("id", pendingRound.id)
+      .eq("restaurant_id", ctx.restaurant.id),
+    supabase
+      .from("table_sessions")
+      .update({ state: transition.nextState })
+      .eq("id", session.id)
+      .eq("restaurant_id", ctx.restaurant.id),
+    supabase
+      .from("staff_alerts")
+      .update({ resolved_at: nowIso })
+      .eq("restaurant_id", ctx.restaurant.id)
+      .eq("session_id", session.id)
+      .eq("type", "order_pending")
+      .is("resolved_at", null),
+  ]);
 
-  await supabase
-    .from("table_sessions")
-    .update({ state: transition.nextState })
-    .eq("id", session.id)
-    .eq("restaurant_id", ctx.restaurant.id);
-
-  await supabase
-    .from("staff_alerts")
-    .update({ resolved_at: nowIso })
-    .eq("restaurant_id", ctx.restaurant.id)
-    .eq("session_id", session.id)
-    .eq("type", "order_pending")
-    .is("resolved_at", null);
-
-  await appendAuditLog(supabase, {
+  scheduleAuditLog(supabase, {
     restaurantId: ctx.restaurant.id,
     sessionId: session.id,
     actorType: "guest",
@@ -121,6 +123,13 @@ export async function POST(
       restoredState: transition.nextState,
     },
   });
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "tables",
+    }),
+  );
 
   return NextResponse.json({
     ok: true,

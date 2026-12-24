@@ -4,9 +4,11 @@ import {
   requiresRemovalReason,
   type OrderRoundStatus,
 } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { createVoidPrintJob } from "@/backend/lib/printing/kot-service";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 export async function PATCH(
@@ -115,21 +117,30 @@ export async function PATCH(
     });
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: round.session_id,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action: parsed.data.newQty === 0 ? "item_removed" : "item_reduced",
-    details: {
-      roundId,
-      roundNo: round.round_no,
-      itemId,
-      name: item.name_snapshot,
-      oldQty: item.qty,
-      newQty: parsed.data.newQty,
-      reason: parsed.data.reason ?? null,
-    },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: round.session_id,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action: parsed.data.newQty === 0 ? "item_removed" : "item_reduced",
+        details: {
+          roundId,
+          roundNo: round.round_no,
+          itemId,
+          name: item.name_snapshot,
+          oldQty: item.qty,
+          newQty: parsed.data.newQty,
+          reason: parsed.data.reason ?? null,
+        },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: round.session_id,
+        scope: "kitchen",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true });

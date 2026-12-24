@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import {
   ArrowUpRight,
+  ChefHat,
   LayoutDashboard,
   Printer,
   QrCode,
@@ -188,7 +189,7 @@ async function HomePortalLoader() {
           <h2 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#8C8C8C]">
             Staff &amp; Operations
           </h2>
-          <div className="mt-3.5 grid gap-3 sm:grid-cols-3">
+          <div className="mt-3.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Link
               href="/staff"
               className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
@@ -205,6 +206,26 @@ async function HomePortalLoader() {
                 </span>
                 <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
                   PIN login · Tables &amp; alerts
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              href="/kitchen"
+              className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#1E1E1E] shadow-2xs group-hover:bg-[#F55905] group-hover:text-white transition-colors">
+                  <ChefHat className="h-4 w-4" />
+                </span>
+                <ArrowUpRight className="h-4 w-4 text-[#8C8C8C] group-hover:text-[#1E1E1E]" />
+              </div>
+              <div className="mt-4">
+                <span className="block text-[15px] font-semibold text-[#1E1E1E]">
+                  Kitchen Screen
+                </span>
+                <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
+                  Live chef queue &amp; Ready alerts
                 </span>
               </div>
             </Link>
@@ -374,7 +395,7 @@ function ProductionHomePortal() {
           <h2 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#8C8C8C]">
             Staff &amp; Operations
           </h2>
-          <div className="mt-3.5 grid gap-3 sm:grid-cols-3">
+          <div className="mt-3.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Link
               href="/staff"
               className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
@@ -391,6 +412,26 @@ function ProductionHomePortal() {
                 </span>
                 <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
                   PIN login · Tables &amp; alerts
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              href="/kitchen"
+              className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#1E1E1E] shadow-2xs transition-colors group-hover:bg-[#F55905] group-hover:text-white">
+                  <ChefHat className="h-4 w-4" />
+                </span>
+                <ArrowUpRight className="h-4 w-4 text-[#8C8C8C] group-hover:text-[#1E1E1E]" />
+              </div>
+              <div className="mt-4">
+                <span className="block text-[15px] font-semibold text-[#1E1E1E]">
+                  Kitchen Screen
+                </span>
+                <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
+                  Live chef queue &amp; Ready alerts
                 </span>
               </div>
             </Link>

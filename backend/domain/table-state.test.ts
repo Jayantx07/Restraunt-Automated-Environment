@@ -64,6 +64,26 @@ describe("transitionTableState", () => {
     expect(getAllowedNextStates("scanned", "guest")).toEqual([]);
     expect(getAllowedNextStates("scanned", "waiter")).toEqual(["empty", "seated"]);
   });
+
+  it("supports cafe_direct auto-seating and direct-to-kitchen transitions for guests", () => {
+    expect(
+      transitionTableState("empty", "seated", "guest", {
+        serviceMode: "cafe_direct",
+      }).ok,
+    ).toBe(true);
+    expect(
+      transitionTableState("seated", "in_kitchen", "guest", {
+        serviceMode: "cafe_direct",
+      }).ok,
+    ).toBe(true);
+    expect(
+      transitionTableState("served", "in_kitchen", "guest", {
+        serviceMode: "cafe_direct",
+      }).ok,
+    ).toBe(true);
+    // Default waiter mode still blocks guest direct-to-kitchen
+    expect(transitionTableState("seated", "in_kitchen", "guest").ok).toBe(false);
+  });
 });
 
 describe("guest helpers & post-print removal rule", () => {

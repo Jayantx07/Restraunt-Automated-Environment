@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { adminCategorySchema } from "@/backend/domain/schemas";
 import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function PATCH(
   request: NextRequest,
@@ -47,13 +49,21 @@ export async function PATCH(
     return jsonError(error?.message ?? "Category not found.", 404);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "category_updated",
-    details: { categoryId: data.id, nameEn: data.name_en },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "category_updated",
+        details: { categoryId: data.id, nameEn: data.name_en },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({ category: data });
@@ -90,13 +100,21 @@ export async function DELETE(
     return jsonError(error.message, 500);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "category_deleted",
-    details: { categoryId: id },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "category_deleted",
+        details: { categoryId: id },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true });

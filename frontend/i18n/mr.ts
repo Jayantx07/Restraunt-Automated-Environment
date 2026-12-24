@@ -126,4 +126,10 @@ export const mr: Dictionary = {
   searchDishesPlaceholder: "आवडते पदार्थ शोधा...",
   recentSearchesLabel: "अलीकडील शोध",
   allCategoriesLabel: "सर्व",
+  estimatedPrepPrefix: "अंदाजित वेळ:",
+  minutesUnit: "मिनिटे",
+  orderReadyTitle: "तुमची ऑर्डर तयार आहे!",
+  orderReadySubtitle: "किचनमध्ये ताजी तयार झाली आहे",
+  cafeSeatReadyHint: "स्वागत आहे! पदार्थ निवडा आणि थेट किचनमध्ये ऑर्डर पाठवा.",
+  cafeNoWaiterNotice: "सेल्फ-सर्व्हिस मोड · ऑर्डर थेट किचनमध्ये जातात.",
 };

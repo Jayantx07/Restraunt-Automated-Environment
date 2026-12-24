@@ -1,11 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createRatingSchema } from "@/backend/domain/schemas";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
 export async function POST(
@@ -57,13 +59,20 @@ export async function POST(
     return jsonError("Could not save rating.", 500);
   }
 
-  await appendAuditLog(supabase, {
+  scheduleAuditLog(supabase, {
     restaurantId: ctx.restaurant.id,
     sessionId: session.id,
     actorType: "guest",
     action: "rating_submitted",
     details: { stars: parsed.data.stars },
   });
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "tables",
+    }),
+  );
 
   return NextResponse.json({ ok: true });
 }

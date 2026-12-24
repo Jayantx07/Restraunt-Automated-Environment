@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { reprintExistingPrintJob } from "@/backend/lib/printing/kot-service";
 import type { KotTicketPayload } from "@/backend/lib/printing/printer-driver";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 export async function POST(
@@ -39,13 +41,22 @@ export async function POST(
     return jsonError("Could not queue reprint.", 500);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: job.session_id,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action: "kot_reprint_requested",
-    details: { originalJobId: jobId, newJobId: created.id, source: "station" },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: job.session_id,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action: "kot_reprint_requested",
+        details: { originalJobId: jobId, newJobId: created.id, source: "station" },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: job.session_id,
+        scope: "print_jobs",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true, jobId: created.id }, { status: 201 });

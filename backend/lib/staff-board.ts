@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { KitchenMode } from "@/backend/domain/schemas";
+import type { KitchenMode, ServiceMode } from "@/backend/domain/schemas";
 import {
   deriveTableStatus,
   type DerivedTableStatusResult,
@@ -8,6 +8,7 @@ import {
 } from "@/backend/domain/table-state";
 import { isStationOffline } from "@/backend/lib/printing/kot-payload";
 import type { KotTicketPayload } from "@/backend/lib/printing/printer-driver";
+import { getStaffSyncChannel } from "@/backend/lib/realtime-broadcast";
 import type { StaffSession } from "@/backend/lib/staff-auth";
 
 export type PrintJobStatus = "queued" | "printed" | "failed" | "manual_sent";
@@ -88,19 +89,25 @@ export interface StaffBoardBootstrap {
   };
   requireTablePin: boolean;
   kitchenMode: KitchenMode;
+  serviceMode: ServiceMode;
+  kitchenQueueEtaEnabled: boolean;
   stationOffline: boolean;
   stationLastSeenAt: string | null;
   openAlerts: StaffOpenAlertDTO[];
   tables: StaffTableDTO[];
   menuCategories: StaffMenuCategoryDTO[];
   menuItems: StaffMenuItemDTO[];
+  realtimeStaffChannel: string;
+  lite?: boolean;
 }
 
 export async function loadStaffBoardData(
   supabase: SupabaseClient,
   session: StaffSession,
+  options: { lite?: boolean } = {},
 ): Promise<StaffBoardBootstrap> {
   const restaurantId = session.restaurantId;
+  const lite = options.lite === true;
 
   const [
     settingsRes,
@@ -112,7 +119,9 @@ export async function loadStaffBoardData(
   ] = await Promise.all([
     supabase
       .from("restaurant_settings")
-      .select("station_last_seen_at, require_table_pin, kitchen_mode")
+      .select(
+        "station_last_seen_at, require_table_pin, kitchen_mode, service_mode, kitchen_queue_eta_enabled",
+      )
       .eq("restaurant_id", restaurantId)
       .maybeSingle(),
     supabase
@@ -133,18 +142,22 @@ export async function loadStaffBoardData(
       .eq("restaurant_id", restaurantId)
       .is("resolved_at", null)
       .order("created_at", { ascending: false }),
-    supabase
-      .from("menu_categories")
-      .select("id, name_en")
-      .eq("restaurant_id", restaurantId)
-      .eq("active", true)
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("menu_items")
-      .select("id, category_id, veg, name_en, price_paise, variants")
-      .eq("restaurant_id", restaurantId)
-      .eq("available", true)
-      .order("name_en", { ascending: true }),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("menu_categories")
+          .select("id, name_en")
+          .eq("restaurant_id", restaurantId)
+          .eq("active", true)
+          .order("sort_order", { ascending: true }),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("menu_items")
+          .select("id, category_id, veg, name_en, price_paise, variants")
+          .eq("restaurant_id", restaurantId)
+          .eq("available", true)
+          .order("name_en", { ascending: true }),
   ]);
 
   const activeSessions = (activeSessionsRes.data ?? []) as Array<{
@@ -188,10 +201,7 @@ export async function loadStaffBoardData(
     }>;
 
     const roundIds = roundRows.map((r) => r.id);
-    const itemsByRound = new Map<
-      string,
-      StaffRoundDTO["items"]
-    >();
+    const itemsByRound = new Map<string, StaffRoundDTO["items"]>();
 
     if (roundIds.length > 0) {
       const { data: itemRows } = await supabase
@@ -286,6 +296,13 @@ export async function loadStaffBoardData(
       settingsRes.data?.kitchen_mode === "thermal_printer"
         ? "thermal_printer"
         : "screen_only",
+    serviceMode:
+      settingsRes.data?.service_mode === "cafe_direct"
+        ? "cafe_direct"
+        : "waiter",
+    kitchenQueueEtaEnabled: Boolean(
+      settingsRes.data?.kitchen_queue_eta_enabled ?? false,
+    ),
     stationOffline: isStationOffline(stationLastSeenAt),
     stationLastSeenAt,
     openAlerts,
@@ -303,5 +320,7 @@ export async function loadStaffBoardData(
           : [],
       }),
     ),
+    realtimeStaffChannel: getStaffSyncChannel(restaurantId),
+    ...(lite ? { lite: true } : {}),
   };
 }

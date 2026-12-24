@@ -35,6 +35,7 @@ export const createMenuItemSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(30)).max(8).default([]),
   spiceLevel: z.enum(["mild", "medium", "spicy"]).nullable().optional(),
   serves: z.number().int().min(1).max(12).nullable().optional(),
+  prepTimeMinutes: z.number().int().min(1).max(180).default(10),
   available: z.boolean().default(true),
 });
 
@@ -114,6 +115,7 @@ export const adminMenuItemSchema = z.object({
   serves: z.number().int().min(1).max(12).nullable().optional(),
   isSignature: z.boolean().default(false),
   variants: z.array(dishVariantSchema).max(6).default([]),
+  prepTimeMinutes: z.number().int().min(1).max(180).default(10),
   available: z.boolean().default(true),
   sortOrder: z.number().int().min(0).max(10000).default(0),
 });
@@ -166,6 +168,9 @@ export const adminStaffUpdateSchema = z.object({
 export const kitchenModeSchema = z.enum(["screen_only", "thermal_printer"]);
 export type KitchenMode = z.infer<typeof kitchenModeSchema>;
 
+export const serviceModeSchema = z.enum(["waiter", "cafe_direct"]);
+export type ServiceMode = z.infer<typeof serviceModeSchema>;
+
 export const adminSettingsSchema = z.object({
   restaurantName: z.string().trim().min(1).max(120),
   logoUrl: photoOrLogoUrlSchema.nullable().optional(),
@@ -174,6 +179,8 @@ export const adminSettingsSchema = z.object({
   googleReviewUrl: z.string().trim().max(500).default(""),
   requireTablePin: z.boolean().default(false),
   kitchenMode: kitchenModeSchema.default("screen_only"),
+  serviceMode: serviceModeSchema.default("waiter"),
+  kitchenQueueEtaEnabled: z.boolean().default(false),
 });
 
 export const submitOrderSchema = z.object({

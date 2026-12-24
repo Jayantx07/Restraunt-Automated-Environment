@@ -1,19 +1,30 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { shouldExpireScan } from "@/backend/domain/alerts";
 import {
+  calculateGuestQueueEta,
+  type KitchenQueueItemInput,
+} from "@/backend/domain/kitchen-queue";
+import {
   calculateCartWithOffers,
   isOfferActive,
   type CartOfferItem,
   type Offer,
 } from "@/backend/domain/offers";
+import type { KitchenMode, ServiceMode } from "@/backend/domain/schemas";
 import {
   deriveTableStatus,
   transitionTableState,
   type TableState,
 } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { mintGuestRealtimeToken } from "@/backend/lib/guest-realtime-token";
+import {
+  broadcastRealtimeSync,
+  getGuestSyncChannel,
+} from "@/backend/lib/realtime-broadcast";
 import type {
   AddonOptionDTO,
+  GuestKitchenQueueDTO,
   GuestTableBootstrap,
   MenuCategoryDTO,
   MenuItemDTO,
@@ -29,6 +40,9 @@ export interface ResolvedTableContext {
     scan_timeout_minutes: number;
     alert_escalation_minutes: number;
     require_table_pin: boolean;
+    kitchen_mode: KitchenMode;
+    service_mode: ServiceMode;
+    kitchen_queue_eta_enabled: boolean;
   };
   table: { id: string; table_number: number; label: string; qr_token: string };
 }
@@ -38,53 +52,70 @@ export async function resolveTableBySlugAndToken(
   restaurantSlug: string,
   tableToken: string,
 ): Promise<ResolvedTableContext | null> {
-  const { data: restaurant, error: restErr } = await supabase
-    .from("restaurants")
-    .select("id, slug, name, city")
-    .eq("slug", restaurantSlug)
+  const { data: tableRow, error } = await supabase
+    .from("dining_tables")
+    .select(
+      "id, table_number, label, qr_token, active, restaurants!inner(id, slug, name, city, restaurant_settings(google_review_url, scan_timeout_minutes, alert_escalation_minutes, require_table_pin, kitchen_mode, service_mode, kitchen_queue_eta_enabled))",
+    )
+    .eq("qr_token", tableToken)
+    .eq("active", true)
+    .eq("restaurants.slug", restaurantSlug)
     .maybeSingle();
 
-  if (restErr || !restaurant) {
+  if (error || !tableRow) {
     return null;
   }
 
-  const [tableRes, settingsRes] = await Promise.all([
-    supabase
-      .from("dining_tables")
-      .select("id, table_number, label, qr_token, active")
-      .eq("restaurant_id", restaurant.id)
-      .eq("qr_token", tableToken)
-      .eq("active", true)
-      .maybeSingle(),
-    supabase
-      .from("restaurant_settings")
-      .select(
-        "google_review_url, scan_timeout_minutes, alert_escalation_minutes, require_table_pin",
-      )
-      .eq("restaurant_id", restaurant.id)
-      .maybeSingle(),
-  ]);
+  const rawRest = (tableRow as Record<string, unknown>).restaurants;
+  const restaurant = (Array.isArray(rawRest) ? rawRest[0] : rawRest) as
+    | {
+        id: string;
+        slug: string;
+        name: string;
+        city: string;
+        restaurant_settings?:
+          | Record<string, unknown>
+          | Array<Record<string, unknown>>
+          | null;
+      }
+    | undefined;
 
-  if (tableRes.error || !tableRes.data) {
+  if (!restaurant) {
     return null;
   }
 
-  const table = tableRes.data;
-  const settings = settingsRes.data;
+  const rawSettings = restaurant.restaurant_settings;
+  const settings = (
+    Array.isArray(rawSettings) ? rawSettings[0] : rawSettings
+  ) as Record<string, unknown> | null | undefined;
 
   return {
-    restaurant,
+    restaurant: {
+      id: restaurant.id,
+      slug: restaurant.slug,
+      name: restaurant.name,
+      city: restaurant.city,
+    },
     settings: {
-      google_review_url: settings?.google_review_url ?? "",
-      scan_timeout_minutes: settings?.scan_timeout_minutes ?? 10,
-      alert_escalation_minutes: settings?.alert_escalation_minutes ?? 2,
+      google_review_url: String(settings?.google_review_url ?? ""),
+      scan_timeout_minutes: Number(settings?.scan_timeout_minutes ?? 10),
+      alert_escalation_minutes: Number(settings?.alert_escalation_minutes ?? 2),
       require_table_pin: Boolean(settings?.require_table_pin ?? false),
+      kitchen_mode:
+        settings?.kitchen_mode === "thermal_printer"
+          ? "thermal_printer"
+          : "screen_only",
+      service_mode:
+        settings?.service_mode === "cafe_direct" ? "cafe_direct" : "waiter",
+      kitchen_queue_eta_enabled: Boolean(
+        settings?.kitchen_queue_eta_enabled ?? false,
+      ),
     },
     table: {
-      id: table.id,
-      table_number: table.table_number,
-      label: table.label,
-      qr_token: table.qr_token,
+      id: String(tableRow.id),
+      table_number: Number(tableRow.table_number),
+      label: String(tableRow.label),
+      qr_token: String(tableRow.qr_token),
     },
   };
 }
@@ -110,6 +141,13 @@ export async function appendAuditLog(
   });
 }
 
+export function scheduleAuditLog(
+  supabase: SupabaseClient,
+  params: Parameters<typeof appendAuditLog>[1],
+): void {
+  scheduleBackgroundTask(() => appendAuditLog(supabase, params));
+}
+
 export async function getOrCreateActiveSession(
   supabase: SupabaseClient,
   ctx: ResolvedTableContext,
@@ -117,6 +155,7 @@ export async function getOrCreateActiveSession(
 ): Promise<{ id: string; state: TableState; started_at: string } | null> {
   const { createScanIfEmpty = true } = options;
   const now = new Date();
+  const isCafeMode = ctx.settings.service_mode === "cafe_direct";
 
   const { data: existing } = await supabase
     .from("table_sessions")
@@ -130,6 +169,40 @@ export async function getOrCreateActiveSession(
 
   if (existing) {
     const currentState = existing.state as TableState;
+    if (currentState === "scanned" && isCafeMode) {
+      const autoSeat = transitionTableState("scanned", "seated", "guest", {
+        serviceMode: "cafe_direct",
+      });
+      if (autoSeat.ok) {
+        await Promise.all([
+          supabase
+            .from("table_sessions")
+            .update({ state: "seated" })
+            .eq("id", existing.id)
+            .eq("restaurant_id", ctx.restaurant.id),
+          supabase
+            .from("staff_alerts")
+            .update({ resolved_at: now.toISOString() })
+            .eq("session_id", existing.id)
+            .eq("restaurant_id", ctx.restaurant.id)
+            .eq("type", "scan")
+            .is("resolved_at", null),
+        ]);
+        scheduleBackgroundTask(() =>
+          broadcastRealtimeSync({
+            restaurantId: ctx.restaurant.id,
+            sessionId: existing.id,
+            scope: "tables",
+          }),
+        );
+        return {
+          id: existing.id,
+          state: "seated",
+          started_at: existing.started_at,
+        };
+      }
+    }
+
     if (
       currentState === "scanned" &&
       shouldExpireScan(
@@ -140,20 +213,21 @@ export async function getOrCreateActiveSession(
     ) {
       const expired = transitionTableState("scanned", "empty", "system");
       if (expired.ok) {
-        await supabase
-          .from("table_sessions")
-          .update({ state: "empty", closed_at: now.toISOString() })
-          .eq("id", existing.id)
-          .eq("restaurant_id", ctx.restaurant.id);
+        await Promise.all([
+          supabase
+            .from("table_sessions")
+            .update({ state: "empty", closed_at: now.toISOString() })
+            .eq("id", existing.id)
+            .eq("restaurant_id", ctx.restaurant.id),
+          supabase
+            .from("staff_alerts")
+            .update({ resolved_at: now.toISOString() })
+            .eq("session_id", existing.id)
+            .eq("restaurant_id", ctx.restaurant.id)
+            .is("resolved_at", null),
+        ]);
 
-        await supabase
-          .from("staff_alerts")
-          .update({ resolved_at: now.toISOString() })
-          .eq("session_id", existing.id)
-          .eq("restaurant_id", ctx.restaurant.id)
-          .is("resolved_at", null);
-
-        await appendAuditLog(supabase, {
+        scheduleAuditLog(supabase, {
           restaurantId: ctx.restaurant.id,
           sessionId: existing.id,
           actorType: "system",
@@ -174,7 +248,10 @@ export async function getOrCreateActiveSession(
     return null;
   }
 
-  const transition = transitionTableState("empty", "scanned", "guest");
+  const targetState: TableState = isCafeMode ? "seated" : "scanned";
+  const transition = transitionTableState("empty", targetState, "guest", {
+    serviceMode: ctx.settings.service_mode,
+  });
   if (!transition.ok) {
     return null;
   }
@@ -198,19 +275,30 @@ export async function getOrCreateActiveSession(
     return null;
   }
 
-  await supabase.from("staff_alerts").insert({
-    restaurant_id: ctx.restaurant.id,
-    table_id: ctx.table.id,
-    session_id: created.id,
-    type: "scan",
-  });
+  if (!isCafeMode) {
+    await supabase.from("staff_alerts").insert({
+      restaurant_id: ctx.restaurant.id,
+      table_id: ctx.table.id,
+      session_id: created.id,
+      type: "scan",
+    });
+  }
 
-  await appendAuditLog(supabase, {
-    restaurantId: ctx.restaurant.id,
-    sessionId: created.id,
-    actorType: "guest",
-    action: "table_scanned",
-    details: { tableNumber: ctx.table.table_number },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(supabase, {
+        restaurantId: ctx.restaurant.id,
+        sessionId: created.id,
+        actorType: "guest",
+        action: isCafeMode ? "table_auto_seated_cafe" : "table_scanned",
+        details: { tableNumber: ctx.table.table_number },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: ctx.restaurant.id,
+        sessionId: created.id,
+        scope: "tables",
+      }),
+    ]);
   });
 
   return {
@@ -262,11 +350,89 @@ function mapOfferRowsToDomain(
   });
 }
 
+async function computeGuestQueueSnapshot(
+  supabase: SupabaseClient,
+  restaurantId: string,
+  sessionId: string,
+  now: Date,
+): Promise<GuestKitchenQueueDTO | null> {
+  const { data: confirmedRounds } = await supabase
+    .from("order_rounds")
+    .select(
+      "id, session_id, confirmed_at, created_at, table_sessions!inner(closed_at, dining_tables(table_number))",
+    )
+    .eq("restaurant_id", restaurantId)
+    .eq("status", "confirmed")
+    .is("table_sessions.closed_at", null);
+
+  const rounds = (confirmedRounds ?? []) as Array<Record<string, unknown>>;
+  if (rounds.length === 0) return null;
+
+  const roundIds = rounds.map((r) => String(r.id));
+  const roundMetaById = new Map<
+    string,
+    { sessionId: string; confirmedAt: string; tableNumber: number }
+  >();
+
+  for (const r of rounds) {
+    const rawSess = Array.isArray(r.table_sessions)
+      ? r.table_sessions[0]
+      : r.table_sessions;
+    const rawTable = (rawSess as Record<string, unknown> | null)?.dining_tables;
+    const tbl = Array.isArray(rawTable) ? rawTable[0] : rawTable;
+    roundMetaById.set(String(r.id), {
+      sessionId: String(r.session_id),
+      confirmedAt: String(r.confirmed_at ?? r.created_at),
+      tableNumber: Number((tbl as Record<string, unknown> | null)?.table_number ?? 0),
+    });
+  }
+
+  const { data: activeOrderItems } = await supabase
+    .from("order_items")
+    .select(
+      "round_id, menu_item_id, name_snapshot, qty, prep_time_minutes_snapshot, menu_items(prep_time_minutes)",
+    )
+    .eq("restaurant_id", restaurantId)
+    .in("round_id", roundIds);
+
+  const inputs: KitchenQueueItemInput[] = [];
+  for (const row of (activeOrderItems ?? []) as Array<Record<string, unknown>>) {
+    const meta = roundMetaById.get(String(row.round_id));
+    if (!meta) continue;
+    const menuMeta = Array.isArray(row.menu_items)
+      ? (row.menu_items[0] as Record<string, unknown> | undefined)
+      : (row.menu_items as Record<string, unknown> | null);
+    const prep = Number(
+      row.prep_time_minutes_snapshot ?? menuMeta?.prep_time_minutes ?? 10,
+    );
+    inputs.push({
+      menuItemId: String(row.menu_item_id),
+      name: String(row.name_snapshot),
+      qty: Number(row.qty ?? 1),
+      prepTimeMinutes: Number.isFinite(prep) && prep >= 1 ? prep : 10,
+      confirmedAt: meta.confirmedAt,
+      roundId: String(row.round_id),
+      sessionId: meta.sessionId,
+      tableNumber: meta.tableNumber,
+    });
+  }
+
+  const eta = calculateGuestQueueEta(inputs, sessionId, now);
+  if (eta.estimatedMinutes === null) return null;
+  return {
+    estimatedMinutes: eta.estimatedMinutes,
+    aheadOrdersCount: eta.aheadOrdersCount,
+    uniqueDishesCount: eta.uniqueDishesCount,
+  };
+}
+
 export async function loadGuestBootstrap(
   supabase: SupabaseClient,
   restaurantSlug: string,
   tableToken: string,
+  options: { lite?: boolean } = {},
 ): Promise<GuestTableBootstrap | null> {
+  const lite = options.lite === true;
   const ctx = await resolveTableBySlugAndToken(
     supabase,
     restaurantSlug,
@@ -291,26 +457,32 @@ export async function loadGuestBootstrap(
     roundsRes,
     ratingRes,
   ] = await Promise.all([
-    supabase
-      .from("menu_categories")
-      .select("id, name_en, name_hi, sort_order")
-      .eq("restaurant_id", ctx.restaurant.id)
-      .eq("active", true)
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("menu_items")
-      .select(
-        "id, category_id, veg, name_en, name_hi, subtitle_en, subtitle_hi, description, photo_url, tags, spice_level, serves, is_signature, variants, price_paise, sort_order",
-      )
-      .eq("restaurant_id", ctx.restaurant.id)
-      .eq("available", true)
-      .order("is_signature", { ascending: false })
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("addon_options")
-      .select("id, category_id, name_en, name_hi, price_paise")
-      .eq("restaurant_id", ctx.restaurant.id)
-      .eq("active", true),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("menu_categories")
+          .select("id, name_en, name_hi, sort_order")
+          .eq("restaurant_id", ctx.restaurant.id)
+          .eq("active", true)
+          .order("sort_order", { ascending: true }),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("menu_items")
+          .select(
+            "id, category_id, veg, name_en, name_hi, subtitle_en, subtitle_hi, description, photo_url, tags, spice_level, serves, is_signature, variants, price_paise, prep_time_minutes, sort_order",
+          )
+          .eq("restaurant_id", ctx.restaurant.id)
+          .eq("available", true)
+          .order("is_signature", { ascending: false })
+          .order("sort_order", { ascending: true }),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("addon_options")
+          .select("id, category_id, name_en, name_hi, price_paise")
+          .eq("restaurant_id", ctx.restaurant.id)
+          .eq("active", true),
     supabase
       .from("offers")
       .select("*")
@@ -346,15 +518,18 @@ export async function loadGuestBootstrap(
 
   const roundIds = roundRows.map((r) => r.id);
   let itemRows: OrderItemDTO[] = [];
+  const categoryByItemFromJoin = new Map<string, string>();
+
   if (roundIds.length > 0) {
     const { data: fetchedItems } = await supabase
       .from("order_items")
       .select(
-        "id, round_id, menu_item_id, name_snapshot, price_paise_snapshot, addons_paise_snapshot, addons_snapshot, qty, variant, quick_requests, notes, added_by, guest_name, created_at, staff:staff_id(name)",
+        "id, round_id, menu_item_id, name_snapshot, price_paise_snapshot, addons_paise_snapshot, addons_snapshot, qty, variant, quick_requests, notes, added_by, guest_name, created_at, staff:staff_id(name), menu_items(category_id)",
       )
       .eq("restaurant_id", ctx.restaurant.id)
       .in("round_id", roundIds)
       .order("created_at", { ascending: true });
+
     itemRows = ((fetchedItems ?? []) as Array<Record<string, unknown>>).map(
       (row) => {
         const staffMeta = Array.isArray(row.staff) ? row.staff[0] : row.staff;
@@ -362,6 +537,16 @@ export async function loadGuestBootstrap(
           staffMeta && typeof (staffMeta as { name?: unknown }).name === "string"
             ? String((staffMeta as { name: string }).name)
             : null;
+        const menuMeta = Array.isArray(row.menu_items)
+          ? (row.menu_items[0] as Record<string, unknown> | undefined)
+          : (row.menu_items as Record<string, unknown> | null);
+        if (menuMeta?.category_id) {
+          categoryByItemFromJoin.set(
+            String(row.menu_item_id),
+            String(menuMeta.category_id),
+          );
+        }
+
         return {
           id: String(row.id),
           round_id: String(row.round_id),
@@ -392,7 +577,12 @@ export async function loadGuestBootstrap(
     items: itemRows.filter((item) => item.round_id === r.id),
   }));
 
-  const menuItems = (itemsRes.data ?? []) as MenuItemDTO[];
+  const menuItems = ((itemsRes.data ?? []) as Array<Record<string, unknown>>).map(
+    (m) => ({
+      ...(m as unknown as MenuItemDTO),
+      prep_time_minutes: Number(m.prep_time_minutes ?? 10),
+    }),
+  );
   const categoryByMenuItemId = new Map(
     menuItems.map((m) => [m.id, m.category_id]),
   );
@@ -410,7 +600,10 @@ export async function loadGuestBootstrap(
   const cartItemsForOffers: CartOfferItem[] = billableItems.map((item) => ({
     lineId: item.id,
     menuItemId: item.menu_item_id,
-    categoryId: categoryByMenuItemId.get(item.menu_item_id) ?? "",
+    categoryId:
+      categoryByMenuItemId.get(item.menu_item_id) ??
+      categoryByItemFromJoin.get(item.menu_item_id) ??
+      "",
     name: item.name_snapshot,
     unitPricePaise: item.price_paise_snapshot,
     addonsTotalPaise: item.addons_paise_snapshot,
@@ -457,9 +650,27 @@ export async function loadGuestBootstrap(
   const cancelledRounds = rounds.filter((r) => r.status === "cancelled");
   const lastCancelled = cancelledRounds[cancelledRounds.length - 1] ?? null;
 
+  const kitchenQueue =
+    ctx.settings.kitchen_queue_eta_enabled &&
+    derivedStatus.guestStatus === "in_kitchen"
+      ? await computeGuestQueueSnapshot(
+          supabase,
+          ctx.restaurant.id,
+          session.id,
+          now,
+        )
+      : null;
+
   return {
     restaurant: ctx.restaurant,
-    settings: ctx.settings,
+    settings: {
+      google_review_url: ctx.settings.google_review_url,
+      scan_timeout_minutes: ctx.settings.scan_timeout_minutes,
+      alert_escalation_minutes: ctx.settings.alert_escalation_minutes,
+      require_table_pin: ctx.settings.require_table_pin,
+      service_mode: ctx.settings.service_mode,
+      kitchen_queue_eta_enabled: ctx.settings.kitchen_queue_eta_enabled,
+    },
     table: {
       id: ctx.table.id,
       table_number: ctx.table.table_number,
@@ -468,6 +679,7 @@ export async function loadGuestBootstrap(
     session,
     guestStatus: derivedStatus.guestStatus,
     derivedStatus,
+    kitchenQueue,
     latestCancelledRound: lastCancelled
       ? {
           round_no: lastCancelled.round_no,
@@ -487,5 +699,6 @@ export async function loadGuestBootstrap(
       restaurantId: ctx.restaurant.id,
       sessionId: session.id,
     }),
+    realtimeGuestChannel: getGuestSyncChannel(ctx.restaurant.id, session.id),
   };
 }

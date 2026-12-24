@@ -7,9 +7,11 @@ import {
   type OrderRoundStatus,
   type TableState,
 } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { createPrintJobForRound } from "@/backend/lib/printing/kot-service";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 const actionSchema = z.object({
@@ -51,28 +53,32 @@ export async function POST(
     return jsonError("Invalid waiter action.", 400);
   }
 
-  const { data: table } = await auth.supabase
-    .from("dining_tables")
-    .select("id, table_number, label")
-    .eq("id", tableId)
-    .eq("restaurant_id", auth.session.restaurantId)
-    .eq("active", true)
-    .maybeSingle();
+  // Run table + active session lookup in parallel
+  const [tableRes, sessionRes] = await Promise.all([
+    auth.supabase
+      .from("dining_tables")
+      .select("id, table_number, label")
+      .eq("id", tableId)
+      .eq("restaurant_id", auth.session.restaurantId)
+      .eq("active", true)
+      .maybeSingle(),
+    auth.supabase
+      .from("table_sessions")
+      .select("id, state")
+      .eq("restaurant_id", auth.session.restaurantId)
+      .eq("table_id", tableId)
+      .is("closed_at", null)
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
 
+  const table = tableRes.data;
   if (!table) {
     return jsonError("Table not found.", 404);
   }
 
-  const { data: session } = await auth.supabase
-    .from("table_sessions")
-    .select("id, state")
-    .eq("restaurant_id", auth.session.restaurantId)
-    .eq("table_id", tableId)
-    .is("closed_at", null)
-    .order("started_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
+  const session = sessionRes.data;
   const currentState: TableState = (session?.state as TableState) ?? "empty";
   const nowIso = new Date().toISOString();
   let activeSessionId = session?.id ?? null;
@@ -116,44 +122,53 @@ export async function POST(
       return jsonError(transition.reason, 409);
     }
 
-    await auth.supabase
-      .from("order_rounds")
-      .update({
-        status: "cancelled",
-        cancelled_at: nowIso,
-        cancel_reason: reason,
-        cancelled_by: `waiter:${auth.session.name}`,
-      })
-      .eq("restaurant_id", auth.session.restaurantId)
-      .eq("session_id", activeSessionId)
-      .eq("status", "pending");
+    await Promise.all([
+      auth.supabase
+        .from("order_rounds")
+        .update({
+          status: "cancelled",
+          cancelled_at: nowIso,
+          cancel_reason: reason,
+          cancelled_by: `waiter:${auth.session.name}`,
+        })
+        .eq("restaurant_id", auth.session.restaurantId)
+        .eq("session_id", activeSessionId)
+        .eq("status", "pending"),
+      auth.supabase
+        .from("table_sessions")
+        .update({ state: transition.nextState })
+        .eq("id", activeSessionId)
+        .eq("restaurant_id", auth.session.restaurantId),
+      auth.supabase
+        .from("staff_alerts")
+        .update({ resolved_at: nowIso })
+        .eq("restaurant_id", auth.session.restaurantId)
+        .eq("session_id", activeSessionId)
+        .eq("type", "order_pending")
+        .is("resolved_at", null),
+    ]);
 
-    await auth.supabase
-      .from("table_sessions")
-      .update({ state: transition.nextState })
-      .eq("id", activeSessionId)
-      .eq("restaurant_id", auth.session.restaurantId);
-
-    await auth.supabase
-      .from("staff_alerts")
-      .update({ resolved_at: nowIso })
-      .eq("restaurant_id", auth.session.restaurantId)
-      .eq("session_id", activeSessionId)
-      .eq("type", "order_pending")
-      .is("resolved_at", null);
-
-    await appendAuditLog(auth.supabase, {
-      restaurantId: auth.session.restaurantId,
-      sessionId: activeSessionId,
-      actorType: "waiter",
-      actorId: auth.session.staffId,
-      action: "order_cancelled",
-      details: {
-        tableNumber: table.table_number,
-        reason,
-        roundNos: pendingRounds.map((r) => r.round_no),
-        restoredState: transition.nextState,
-      },
+    scheduleBackgroundTask(async () => {
+      await Promise.all([
+        appendAuditLog(auth.supabase, {
+          restaurantId: auth.session.restaurantId,
+          sessionId: activeSessionId,
+          actorType: "waiter",
+          actorId: auth.session.staffId,
+          action: "order_cancelled",
+          details: {
+            tableNumber: table.table_number,
+            reason,
+            roundNos: pendingRounds.map((r) => r.round_no),
+            restoredState: transition.nextState,
+          },
+        }),
+        broadcastRealtimeSync({
+          restaurantId: auth.session.restaurantId,
+          sessionId: activeSessionId,
+          scope: "tables",
+        }),
+      ]);
     });
 
     return NextResponse.json({ ok: true, state: transition.nextState });
@@ -214,33 +229,34 @@ export async function POST(
     const shouldCloseNow =
       targetState === "empty" ||
       (parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid === true);
-    // Preserve state='paid' when closing a paid session so Today's Sales continues to count it.
     const nextDbState =
       targetState === "empty" && currentState === "paid"
         ? "paid"
         : transition.nextState;
 
-    await auth.supabase
-      .from("table_sessions")
-      .update({
-        state: nextDbState,
-        ...(targetState === "seated" ? { seated_by: auth.session.staffId } : {}),
-        ...(shouldCloseNow ? { closed_at: nowIso } : {}),
-      })
-      .eq("id", activeSessionId)
-      .eq("restaurant_id", auth.session.restaurantId);
-
-    if (shouldCloseNow) {
-      // Close any other dangling open sessions on this table so a fresh QR scan starts clean.
-      await auth.supabase
+    await Promise.all([
+      auth.supabase
         .from("table_sessions")
-        .update({ closed_at: nowIso })
-        .eq("restaurant_id", auth.session.restaurantId)
-        .eq("table_id", tableId)
-        .is("closed_at", null)
-        .neq("id", activeSessionId);
-    }
+        .update({
+          state: nextDbState,
+          ...(targetState === "seated" ? { seated_by: auth.session.staffId } : {}),
+          ...(shouldCloseNow ? { closed_at: nowIso } : {}),
+        })
+        .eq("id", activeSessionId)
+        .eq("restaurant_id", auth.session.restaurantId),
+      shouldCloseNow
+        ? auth.supabase
+            .from("table_sessions")
+            .update({ closed_at: nowIso })
+            .eq("restaurant_id", auth.session.restaurantId)
+            .eq("table_id", tableId)
+            .is("closed_at", null)
+            .neq("id", activeSessionId)
+        : Promise.resolve(),
+    ]);
   }
+
+  const followUps: Promise<unknown>[] = [];
 
   if (parsed.data.action === "confirm_order" && activeSessionId) {
     const { data: pendingRounds } = await auth.supabase
@@ -250,49 +266,64 @@ export async function POST(
       .eq("session_id", activeSessionId)
       .eq("status", "pending");
 
-    for (const round of pendingRounds ?? []) {
-      await auth.supabase
-        .from("order_rounds")
-        .update({ status: "confirmed", confirmed_at: nowIso })
-        .eq("id", round.id)
-        .eq("restaurant_id", auth.session.restaurantId);
-
-      await createPrintJobForRound(auth.supabase, {
-        restaurantId: auth.session.restaurantId,
-        restaurantName: auth.session.restaurantName,
-        sessionId: activeSessionId,
-        roundId: round.id,
-        tableNumber: table.table_number,
-        tableLabel: table.label,
-        roundNo: round.round_no,
-        isReprint: false,
-        waiterName: auth.session.name,
-      });
+    if (pendingRounds && pendingRounds.length > 0) {
+      const pendingIds = pendingRounds.map((r) => r.id);
+      followUps.push(
+        Promise.resolve(
+          auth.supabase
+            .from("order_rounds")
+            .update({ status: "confirmed", confirmed_at: nowIso })
+            .in("id", pendingIds)
+            .eq("restaurant_id", auth.session.restaurantId),
+        ),
+      );
+      for (const round of pendingRounds) {
+        followUps.push(
+          createPrintJobForRound(auth.supabase, {
+            restaurantId: auth.session.restaurantId,
+            restaurantName: auth.session.restaurantName,
+            sessionId: activeSessionId,
+            roundId: round.id,
+            tableNumber: table.table_number,
+            tableLabel: table.label,
+            roundNo: round.round_no,
+            isReprint: false,
+            waiterName: auth.session.name,
+          }),
+        );
+      }
     }
   }
 
   if (parsed.data.action === "mark_served" && activeSessionId) {
-    await auth.supabase
-      .from("order_rounds")
-      .update({ status: "served", served_at: nowIso })
-      .eq("restaurant_id", auth.session.restaurantId)
-      .eq("session_id", activeSessionId)
-      .eq("status", "confirmed");
+    followUps.push(
+      Promise.resolve(
+        auth.supabase
+          .from("order_rounds")
+          .update({ status: "served", served_at: nowIso })
+          .eq("restaurant_id", auth.session.restaurantId)
+          .eq("session_id", activeSessionId)
+          .eq("status", "confirmed"),
+      ),
+    );
   }
 
-  // Resolve open alerts when relevant action is taken
   if (activeSessionId) {
     const shouldCloseTableAlerts =
       parsed.data.action === "mark_paid" || parsed.data.action === "clear_table";
 
     if (shouldCloseTableAlerts) {
-      await auth.supabase
-        .from("staff_alerts")
-        .update({ resolved_at: nowIso })
-        .eq("restaurant_id", auth.session.restaurantId)
-        .eq("table_id", tableId)
-        .in("type", ["scan", "order_pending", "ring", "bill_requested"])
-        .is("resolved_at", null);
+      followUps.push(
+        Promise.resolve(
+          auth.supabase
+            .from("staff_alerts")
+            .update({ resolved_at: nowIso })
+            .eq("restaurant_id", auth.session.restaurantId)
+            .eq("table_id", tableId)
+            .in("type", ["scan", "order_pending", "ring", "bill_requested"])
+            .is("resolved_at", null),
+        ),
+      );
     } else {
       const resolveTypes =
         parsed.data.action === "seat_confirm"
@@ -302,44 +333,66 @@ export async function POST(
             : [];
 
       if (resolveTypes.length > 0) {
-        await auth.supabase
-          .from("staff_alerts")
-          .update({ resolved_at: nowIso })
-          .eq("restaurant_id", auth.session.restaurantId)
-          .eq("session_id", activeSessionId)
-          .in("type", resolveTypes)
-          .is("resolved_at", null);
+        followUps.push(
+          Promise.resolve(
+            auth.supabase
+              .from("staff_alerts")
+              .update({ resolved_at: nowIso })
+              .eq("restaurant_id", auth.session.restaurantId)
+              .eq("session_id", activeSessionId)
+              .in("type", resolveTypes)
+              .is("resolved_at", null),
+          ),
+        );
       }
     }
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: activeSessionId,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action:
-      parsed.data.action === "confirm_order"
-        ? "order_confirmed"
-        : parsed.data.action === "mark_served"
-          ? "order_served"
-          : parsed.data.action === "seat_confirm"
-            ? "table_seated"
-            : parsed.data.action,
-    details: {
-      tableNumber: table.table_number,
-      fromState: currentState,
-      toState: transition.nextState,
-      ...(unservedRoundsAtPayment ? { unservedRoundsAtPayment: true } : {}),
-      ...(parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid
-        ? { closedAfterPaid: true }
-        : {}),
-    },
-  });
+  if (followUps.length > 0) {
+    await Promise.all(followUps);
+  }
 
   const closedSession =
     targetState === "empty" ||
     (parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid === true);
+
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: activeSessionId,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action:
+          parsed.data.action === "confirm_order"
+            ? "order_confirmed"
+            : parsed.data.action === "mark_served"
+              ? "order_served"
+              : parsed.data.action === "seat_confirm"
+                ? "table_seated"
+                : parsed.data.action,
+        details: {
+          tableNumber: table.table_number,
+          fromState: currentState,
+          toState: transition.nextState,
+          ...(unservedRoundsAtPayment ? { unservedRoundsAtPayment: true } : {}),
+          ...(parsed.data.action === "mark_paid" && parsed.data.closeAfterPaid
+            ? { closedAfterPaid: true }
+            : {}),
+        },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: activeSessionId,
+        scope:
+          parsed.data.action === "confirm_order"
+            ? "kitchen"
+            : parsed.data.action === "mark_served"
+              ? "order_ready"
+              : "tables",
+      }),
+    ]);
+  });
 
   return NextResponse.json({
     ok: true,

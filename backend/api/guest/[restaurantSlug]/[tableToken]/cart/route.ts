@@ -2,11 +2,13 @@ import { NextResponse, type NextRequest } from "next/server";
 import { addCartItemSchema } from "@/backend/domain/schemas";
 import { canGuestEditCart } from "@/backend/domain/table-state";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import type { DishVariant } from "@/frontend/lib/guest-types";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
@@ -65,7 +67,7 @@ export async function POST(
   // Verify dish belongs to this restaurant and is available
   const { data: menuItem, error: itemErr } = await supabase
     .from("menu_items")
-    .select("id, name_en, price_paise, variants, available")
+    .select("id, name_en, price_paise, prep_time_minutes, variants, available")
     .eq("id", menuItemId)
     .eq("restaurant_id", ctx.restaurant.id)
     .eq("available", true)
@@ -87,18 +89,30 @@ export async function POST(
     chosenVariant = matched.name_en;
   }
 
+  // Run add-ons lookup + existing draft lookup in parallel
+  const [addonsRes, existingDraftRes] = await Promise.all([
+    addonOptionIds.length > 0
+      ? supabase
+          .from("addon_options")
+          .select("id, name_en, price_paise")
+          .eq("restaurant_id", ctx.restaurant.id)
+          .eq("active", true)
+          .in("id", addonOptionIds)
+      : Promise.resolve({ data: null }),
+    supabase
+      .from("order_rounds")
+      .select("id, round_no")
+      .eq("restaurant_id", ctx.restaurant.id)
+      .eq("session_id", session.id)
+      .eq("status", "draft")
+      .maybeSingle(),
+  ]);
+
   let addonsPaise = 0;
   let addonsSnapshot: Array<{ id: string; name: string; price_paise: number }> =
     [];
   if (addonOptionIds.length > 0) {
-    const { data: addons } = await supabase
-      .from("addon_options")
-      .select("id, name_en, price_paise")
-      .eq("restaurant_id", ctx.restaurant.id)
-      .eq("active", true)
-      .in("id", addonOptionIds);
-
-    addonsSnapshot = (addons ?? []).map((a) => ({
+    addonsSnapshot = (addonsRes.data ?? []).map((a) => ({
       id: a.id,
       name: a.name_en,
       price_paise: Number(a.price_paise),
@@ -106,16 +120,7 @@ export async function POST(
     addonsPaise = addonsSnapshot.reduce((sum, a) => sum + a.price_paise, 0);
   }
 
-  // Find or create the current 'draft' round for this session
-  const { data: existingDraft } = await supabase
-    .from("order_rounds")
-    .select("id, round_no")
-    .eq("restaurant_id", ctx.restaurant.id)
-    .eq("session_id", session.id)
-    .eq("status", "draft")
-    .maybeSingle();
-
-  let draftRoundId = existingDraft?.id as string | undefined;
+  let draftRoundId = existingDraftRes.data?.id as string | undefined;
 
   if (!draftRoundId) {
     const { data: latestRound } = await supabase
@@ -155,6 +160,9 @@ export async function POST(
       price_paise_snapshot: unitPricePaise,
       addons_paise_snapshot: addonsPaise,
       addons_snapshot: addonsSnapshot,
+      prep_time_minutes_snapshot: Number(
+        (menuItem as { prep_time_minutes?: number }).prep_time_minutes ?? 10,
+      ),
       qty,
       variant: chosenVariant,
       quick_requests: quickRequests,
@@ -169,7 +177,7 @@ export async function POST(
     return jsonError("Could not add item to cart.", 500);
   }
 
-  await appendAuditLog(supabase, {
+  scheduleAuditLog(supabase, {
     restaurantId: ctx.restaurant.id,
     sessionId: session.id,
     actorType: "guest",
@@ -183,6 +191,13 @@ export async function POST(
       variant: chosenVariant,
     },
   });
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "session",
+    }),
+  );
 
   return NextResponse.json({ ok: true, itemId: insertedItem.id });
 }

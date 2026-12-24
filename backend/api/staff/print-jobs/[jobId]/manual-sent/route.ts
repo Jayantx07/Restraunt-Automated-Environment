@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 export async function POST(
@@ -28,13 +30,22 @@ export async function POST(
     return jsonError(error?.message ?? "Print job not found.", 404);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: updated.session_id,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action: "kot_sent_manually",
-    details: { jobId: updated.id, roundId: updated.round_id },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: updated.session_id,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action: "kot_sent_manually",
+        details: { jobId: updated.id, roundId: updated.round_id },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: updated.session_id,
+        scope: "print_jobs",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true });

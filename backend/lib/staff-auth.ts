@@ -94,6 +94,21 @@ export async function getStaffSessionFromCookies(): Promise<StaffSession | null>
   return verifyStaffSessionToken(raw);
 }
 
+const STAFF_ACTIVE_CACHE_TTL_MS = 15_000;
+const staffActiveCache = new Map<string, { active: boolean; expiresAt: number }>();
+
+export function invalidateStaffAuthCache(staffId?: string): void {
+  if (!staffId) {
+    staffActiveCache.clear();
+    return;
+  }
+  for (const key of staffActiveCache.keys()) {
+    if (key.endsWith(`:${staffId}`)) {
+      staffActiveCache.delete(key);
+    }
+  }
+}
+
 export async function requireStaffApiContext(): Promise<
   | { ok: true; session: StaffSession; supabase: SupabaseClient }
   | { ok: false; response: NextResponse }
@@ -114,6 +129,18 @@ export async function requireStaffApiContext(): Promise<
     };
   }
 
+  const cacheKey = `${session.restaurantId}:${session.staffId}`;
+  const cached = staffActiveCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    if (!cached.active) {
+      return {
+        ok: false,
+        response: jsonError("Staff account is inactive or not found.", 401),
+      };
+    }
+    return { ok: true, session, supabase };
+  }
+
   const { data: staffRow } = await supabase
     .from("staff")
     .select("id, active")
@@ -122,7 +149,13 @@ export async function requireStaffApiContext(): Promise<
     .eq("active", true)
     .maybeSingle();
 
-  if (!staffRow) {
+  const isActive = Boolean(staffRow);
+  staffActiveCache.set(cacheKey, {
+    active: isActive,
+    expiresAt: Date.now() + STAFF_ACTIVE_CACHE_TTL_MS,
+  });
+
+  if (!isActive) {
     return {
       ok: false,
       response: jsonError("Staff account is inactive or not found.", 401),

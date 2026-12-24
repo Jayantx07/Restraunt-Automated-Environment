@@ -23,7 +23,10 @@ export async function GET(
     return jsonError("Supabase is not configured on the server.", 503);
   }
 
-  const data = await loadGuestBootstrap(supabase, restaurantSlug, tableToken);
+  const lite = request.nextUrl.searchParams.get("lite") === "1";
+  const data = await loadGuestBootstrap(supabase, restaurantSlug, tableToken, {
+    lite,
+  });
   if (!data) {
     return jsonError("Table or restaurant not found.", 404);
   }

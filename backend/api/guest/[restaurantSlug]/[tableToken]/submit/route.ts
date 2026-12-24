@@ -1,13 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { submitOrderSchema } from "@/backend/domain/schemas";
 import { canGuestSubmitOrder, transitionTableState } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
 import { getClientIp, jsonError } from "@/backend/lib/http";
+import { createPrintJobForRound } from "@/backend/lib/printing/kot-service";
 import { checkRateLimit } from "@/backend/lib/rate-limit";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
 export async function POST(
@@ -76,13 +79,32 @@ export async function POST(
     }
   }
 
-  const transition = transitionTableState(
-    session.state,
-    "order_pending",
-    "guest",
-  );
-  if (!transition.ok) {
-    return jsonError(transition.reason, 409);
+  const isCafeMode = ctx.settings.service_mode === "cafe_direct";
+  let nextState = session.state;
+
+  if (isCafeMode) {
+    if (session.state !== "in_kitchen") {
+      const transition = transitionTableState(
+        session.state,
+        "in_kitchen",
+        "guest",
+        { serviceMode: "cafe_direct" },
+      );
+      if (!transition.ok) {
+        return jsonError(transition.reason, 409);
+      }
+      nextState = transition.nextState;
+    }
+  } else {
+    const transition = transitionTableState(
+      session.state,
+      "order_pending",
+      "guest",
+    );
+    if (!transition.ok) {
+      return jsonError(transition.reason, 409);
+    }
+    nextState = transition.nextState;
   }
 
   const { data: draftRound } = await supabase
@@ -119,32 +141,97 @@ export async function POST(
     }
   }
 
-  await supabase
-    .from("order_rounds")
-    .update({ status: "pending" })
-    .eq("id", draftRound.id)
-    .eq("restaurant_id", ctx.restaurant.id);
+  const nowIso = new Date().toISOString();
 
-  await supabase
-    .from("table_sessions")
-    .update({ state: transition.nextState })
-    .eq("id", session.id)
-    .eq("restaurant_id", ctx.restaurant.id);
+  if (isCafeMode) {
+    // Direct-to-kitchen: confirm round immediately & update session straight to in_kitchen
+    await Promise.all([
+      supabase
+        .from("order_rounds")
+        .update({ status: "confirmed", confirmed_at: nowIso })
+        .eq("id", draftRound.id)
+        .eq("restaurant_id", ctx.restaurant.id),
+      session.state !== nextState
+        ? supabase
+            .from("table_sessions")
+            .update({ state: nextState })
+            .eq("id", session.id)
+            .eq("restaurant_id", ctx.restaurant.id)
+        : Promise.resolve(),
+      ctx.settings.kitchen_mode === "thermal_printer"
+        ? createPrintJobForRound(supabase, {
+            restaurantId: ctx.restaurant.id,
+            restaurantName: ctx.restaurant.name,
+            sessionId: session.id,
+            roundId: draftRound.id,
+            tableNumber: ctx.table.table_number,
+            tableLabel: ctx.table.label,
+            roundNo: draftRound.round_no,
+            isReprint: false,
+            waiterName: "Self-Order (Cafe)",
+          })
+        : Promise.resolve(null),
+    ]);
 
-  await supabase.from("staff_alerts").insert({
-    restaurant_id: ctx.restaurant.id,
-    table_id: ctx.table.id,
-    session_id: session.id,
-    type: "order_pending",
-  });
+    scheduleAuditLog(supabase, {
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      actorType: "guest",
+      action: "order_submitted_direct_to_kitchen",
+      details: {
+        roundId: draftRound.id,
+        roundNo: draftRound.round_no,
+        tableNumber: ctx.table.table_number,
+      },
+    });
+    scheduleBackgroundTask(() =>
+      broadcastRealtimeSync({
+        restaurantId: ctx.restaurant.id,
+        sessionId: session.id,
+        scope: "kitchen",
+      }),
+    );
 
-  await appendAuditLog(supabase, {
+    return NextResponse.json({
+      ok: true,
+      state: nextState,
+      autoConfirmed: true,
+    });
+  }
+
+  await Promise.all([
+    supabase
+      .from("order_rounds")
+      .update({ status: "pending" })
+      .eq("id", draftRound.id)
+      .eq("restaurant_id", ctx.restaurant.id),
+    supabase
+      .from("table_sessions")
+      .update({ state: nextState })
+      .eq("id", session.id)
+      .eq("restaurant_id", ctx.restaurant.id),
+    supabase.from("staff_alerts").insert({
+      restaurant_id: ctx.restaurant.id,
+      table_id: ctx.table.id,
+      session_id: session.id,
+      type: "order_pending",
+    }),
+  ]);
+
+  scheduleAuditLog(supabase, {
     restaurantId: ctx.restaurant.id,
     sessionId: session.id,
     actorType: "guest",
     action: "order_submitted",
     details: { roundId: draftRound.id, roundNo: draftRound.round_no },
   });
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "tables",
+    }),
+  );
 
-  return NextResponse.json({ ok: true, state: transition.nextState });
+  return NextResponse.json({ ok: true, state: nextState });
 }

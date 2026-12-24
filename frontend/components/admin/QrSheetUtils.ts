@@ -1,6 +1,5 @@
 "use client";
 
-import { jsPDF } from "jspdf";
 import QRCode from "qrcode";
 import type { AdminTableBoardDTO } from "@/backend/lib/admin-types";
 
@@ -22,6 +21,7 @@ export async function downloadQrSheetPdf(params: {
   origin: string;
   tables: AdminTableBoardDTO[];
 }): Promise<void> {
+  const { jsPDF } = await import("jspdf");
   const { restaurantName, restaurantSlug, origin, tables } = params;
   const doc = new jsPDF({
     orientation: "portrait",

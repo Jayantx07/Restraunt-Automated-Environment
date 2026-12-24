@@ -1,5 +1,6 @@
-import type { TableState } from "@/backend/domain/table-state";
+import type { TableState, ServiceMode } from "@/backend/domain/table-state";
 import type { AlertType } from "@/backend/domain/alerts";
+import type { KitchenDishBatch } from "@/backend/domain/kitchen-queue";
 import type { KitchenMode } from "@/backend/domain/schemas";
 import type { DishVariant } from "@/frontend/lib/guest-types";
 
@@ -27,6 +28,7 @@ export interface AdminMenuItemDTO {
   is_signature: boolean;
   variants: DishVariant[];
   price_paise: number;
+  prep_time_minutes: number;
   available: boolean;
   sort_order: number;
 }
@@ -175,6 +177,8 @@ export interface AdminDashboardBootstrap {
     google_review_url: string;
     require_table_pin: boolean;
     kitchen_mode: KitchenMode;
+    service_mode: ServiceMode;
+    kitchen_queue_eta_enabled: boolean;
   };
   categories: AdminCategoryDTO[];
   menuItems: AdminMenuItemDTO[];
@@ -182,8 +186,11 @@ export interface AdminDashboardBootstrap {
   offers: AdminOfferDTO[];
   tables: AdminTableBoardDTO[];
   kitchenOrders: AdminKitchenTableDTO[];
+  kitchenBatches: KitchenDishBatch[];
   openAlerts: AdminOpenAlertDTO[];
   auditLogs: AdminAuditLogDTO[];
   staff: AdminStaffDTO[];
   today: AdminTodayStatsDTO;
+  realtimeStaffChannel?: string;
+  lite?: boolean;
 }

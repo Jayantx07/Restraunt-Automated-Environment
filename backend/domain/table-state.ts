@@ -18,6 +18,8 @@ export type TableState = (typeof TABLE_STATES)[number];
 
 export type ActorRole = "guest" | "waiter" | "admin" | "system";
 
+export type ServiceMode = "waiter" | "cafe_direct";
+
 export type OrderRoundStatus =
   | "draft"
   | "pending"
@@ -171,6 +173,33 @@ const TRANSITION_RULES: readonly TransitionRule[] = [
   },
 ];
 
+const CAFE_DIRECT_RULES: readonly TransitionRule[] = [
+  {
+    from: "empty",
+    to: "seated",
+    allowedActors: ["guest"],
+    description: "Cafe mode auto-seats guest on QR scan",
+  },
+  {
+    from: "scanned",
+    to: "seated",
+    allowedActors: ["guest"],
+    description: "Cafe mode seats scanned guest directly",
+  },
+  {
+    from: "seated",
+    to: "in_kitchen",
+    allowedActors: ["guest"],
+    description: "Cafe mode sends guest order straight to kitchen",
+  },
+  {
+    from: "served",
+    to: "in_kitchen",
+    allowedActors: ["guest"],
+    description: "Cafe mode sends repeat guest round straight to kitchen",
+  },
+];
+
 export type TransitionResult =
   | { ok: true; nextState: TableState; description: string }
   | { ok: false; reason: string };
@@ -179,6 +208,7 @@ export function transitionTableState(
   currentState: TableState,
   targetState: TableState,
   actor: ActorRole,
+  options?: { serviceMode?: ServiceMode },
 ): TransitionResult {
   if (currentState === targetState) {
     return {
@@ -187,9 +217,15 @@ export function transitionTableState(
     };
   }
 
-  const rule = TRANSITION_RULES.find(
-    (r) => r.from === currentState && r.to === targetState,
-  );
+  const rule =
+    (options?.serviceMode === "cafe_direct"
+      ? CAFE_DIRECT_RULES.find(
+          (r) => r.from === currentState && r.to === targetState,
+        )
+      : undefined) ??
+    TRANSITION_RULES.find(
+      (r) => r.from === currentState && r.to === targetState,
+    );
 
   if (!rule) {
     return {

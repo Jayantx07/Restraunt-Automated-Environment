@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { adminMenuItemSchema } from "@/backend/domain/schemas";
 import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function POST(request: NextRequest) {
   const auth = await requireAdminApiContext();
@@ -42,6 +44,7 @@ export async function POST(request: NextRequest) {
       is_signature: d.isSignature,
       variants: d.variants,
       price_paise: d.pricePaise,
+      prep_time_minutes: d.prepTimeMinutes,
       available: d.available,
       sort_order: d.sortOrder,
     })
@@ -52,13 +55,21 @@ export async function POST(request: NextRequest) {
     return jsonError(error?.message ?? "Could not create dish.", 500);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "dish_created",
-    details: { dishId: data.id, nameEn: data.name_en, pricePaise: data.price_paise },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "dish_created",
+        details: { dishId: data.id, nameEn: data.name_en, pricePaise: data.price_paise },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({ item: data }, { status: 201 });

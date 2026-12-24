@@ -509,6 +509,7 @@ export function MenuTab({
                   )}
                   <p className="mt-0.5 text-[11px] text-[#8C8C8C]">
                     {categoryNameById.get(item.category_id) ?? "Uncategorized"}
+                    {` · ${item.prep_time_minutes ?? 10} min prep`}
                     {item.spice_level ? ` · ${item.spice_level}` : ""}
                     {item.variants.length > 0
                       ? ` · ${item.variants.length} variants`

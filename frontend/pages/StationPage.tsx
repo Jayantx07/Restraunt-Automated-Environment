@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { KitchenMode } from "@/backend/domain/schemas";
+import { getStaffSyncChannel } from "@/backend/lib/realtime-broadcast";
 import { StaffPinLogin } from "@/frontend/components/staff/StaffPinLogin";
 import { StationClient } from "@/frontend/components/station/StationClient";
 import { getStaffSessionFromCookies } from "@/backend/lib/staff-auth";
@@ -65,6 +66,7 @@ async function StationLoader() {
       restaurantId={session.restaurantId}
       restaurantName={session.restaurantName}
       kitchenMode={kitchenMode}
+      realtimeStaffChannel={getStaffSyncChannel(session.restaurantId)}
       initialJobs={(jobs ?? []) as PrintJobDTO[]}
     />
   );

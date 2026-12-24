@@ -93,6 +93,21 @@ export async function getAdminSessionFromCookies(): Promise<AdminSession | null>
   return verifyAdminSessionToken(raw);
 }
 
+const ADMIN_ACTIVE_CACHE_TTL_MS = 15_000;
+const adminActiveCache = new Map<string, { active: boolean; expiresAt: number }>();
+
+export function invalidateAdminAuthCache(staffId?: string): void {
+  if (!staffId) {
+    adminActiveCache.clear();
+    return;
+  }
+  for (const key of adminActiveCache.keys()) {
+    if (key.endsWith(`:${staffId}`)) {
+      adminActiveCache.delete(key);
+    }
+  }
+}
+
 export async function requireAdminApiContext(): Promise<
   | { ok: true; session: AdminSession; supabase: SupabaseClient }
   | { ok: false; response: NextResponse }
@@ -113,6 +128,18 @@ export async function requireAdminApiContext(): Promise<
     };
   }
 
+  const cacheKey = `${session.restaurantId}:${session.staffId}`;
+  const cached = adminActiveCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    if (!cached.active) {
+      return {
+        ok: false,
+        response: jsonError("Admin account is inactive or not found.", 401),
+      };
+    }
+    return { ok: true, session, supabase };
+  }
+
   // Verify admin is still active in DB
   const { data: staffRow } = await supabase
     .from("staff")
@@ -123,7 +150,13 @@ export async function requireAdminApiContext(): Promise<
     .eq("active", true)
     .maybeSingle();
 
-  if (!staffRow) {
+  const isActive = Boolean(staffRow);
+  adminActiveCache.set(cacheKey, {
+    active: isActive,
+    expiresAt: Date.now() + ADMIN_ACTIVE_CACHE_TTL_MS,
+  });
+
+  if (!isActive) {
     return {
       ok: false,
       response: jsonError("Admin account is inactive or not found.", 401),

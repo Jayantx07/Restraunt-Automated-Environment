@@ -2,10 +2,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { canGuestEditCart } from "@/backend/domain/table-state";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { jsonError } from "@/backend/lib/http";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
@@ -85,7 +87,7 @@ export async function PATCH(
       .eq("id", item.id)
       .eq("restaurant_id", ctx.restaurant.id);
 
-    await appendAuditLog(supabase, {
+    scheduleAuditLog(supabase, {
       restaurantId: ctx.restaurant.id,
       sessionId: session.id,
       actorType: "guest",
@@ -99,7 +101,7 @@ export async function PATCH(
       .eq("id", item.id)
       .eq("restaurant_id", ctx.restaurant.id);
 
-    await appendAuditLog(supabase, {
+    scheduleAuditLog(supabase, {
       restaurantId: ctx.restaurant.id,
       sessionId: session.id,
       actorType: "guest",
@@ -111,6 +113,14 @@ export async function PATCH(
       },
     });
   }
+
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "session",
+    }),
+  );
 
   return NextResponse.json({ ok: true });
 }

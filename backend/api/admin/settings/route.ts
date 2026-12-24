@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { adminSettingsSchema } from "@/backend/domain/schemas";
 import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function PATCH(request: NextRequest) {
   const auth = await requireAdminApiContext();
@@ -45,12 +47,14 @@ export async function PATCH(request: NextRequest) {
           google_review_url: d.googleReviewUrl,
           require_table_pin: d.requireTablePin,
           kitchen_mode: d.kitchenMode,
+          service_mode: d.serviceMode,
+          kitchen_queue_eta_enabled: d.kitchenQueueEtaEnabled,
           updated_at: new Date().toISOString(),
         },
         { onConflict: "restaurant_id" },
       )
       .select(
-        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode",
+        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode, service_mode, kitchen_queue_eta_enabled",
       )
       .single(),
   ]);
@@ -64,18 +68,28 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "settings_updated",
-    details: {
-      restaurantName: d.restaurantName,
-      scanTimeoutMinutes: d.scanTimeoutMinutes,
-      alertEscalationMinutes: d.alertEscalationMinutes,
-      kitchenMode: d.kitchenMode,
-    },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "settings_updated",
+        details: {
+          restaurantName: d.restaurantName,
+          scanTimeoutMinutes: d.scanTimeoutMinutes,
+          alertEscalationMinutes: d.alertEscalationMinutes,
+          kitchenMode: d.kitchenMode,
+          serviceMode: d.serviceMode,
+          kitchenQueueEtaEnabled: d.kitchenQueueEtaEnabled,
+        },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({

@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { adminCategorySchema } from "@/backend/domain/schemas";
 import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function POST(request: NextRequest) {
   const auth = await requireAdminApiContext();
@@ -39,13 +41,21 @@ export async function POST(request: NextRequest) {
     return jsonError(error?.message ?? "Could not create category.", 500);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "category_created",
-    details: { categoryId: data.id, nameEn: data.name_en },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "category_created",
+        details: { categoryId: data.id, nameEn: data.name_en },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({ category: data }, { status: 201 });

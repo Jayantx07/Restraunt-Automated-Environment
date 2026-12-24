@@ -1,11 +1,12 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { Gamepad2 } from "lucide-react";
+import { Clock, Gamepad2 } from "lucide-react";
 import type { Dictionary } from "@/frontend/i18n/types";
 
 interface WaitingExperienceProps {
   dict: Dictionary;
+  estimatedMinutes?: number | null;
   onOpenArcade?: () => void;
 }
 
@@ -16,6 +17,7 @@ interface WaitingExperienceProps {
  */
 export function WaitingExperience({
   dict,
+  estimatedMinutes,
   onOpenArcade,
 }: WaitingExperienceProps) {
   return (
@@ -27,6 +29,18 @@ export function WaitingExperience({
         naanLabel={dict.cookingNaanLabel}
         sabziLabel={dict.cookingSabziLabel}
       />
+
+      {typeof estimatedMinutes === "number" && estimatedMinutes > 0 && (
+        <div
+          className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#F55905]/30 bg-white px-3.5 py-1.5 text-[12px] font-bold text-[#F55905] shadow-2xs"
+          data-testid="kitchen-eta-pill"
+        >
+          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>
+            {dict.estimatedPrepPrefix} ~{estimatedMinutes} {dict.minutesUnit}
+          </span>
+        </div>
+      )}
 
       <p className="mt-3 text-[13px] font-semibold text-[#1E1E1E]">
         {dict.inKitchenDesc}

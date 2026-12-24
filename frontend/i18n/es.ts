@@ -126,4 +126,10 @@ export const es: Dictionary = {
   searchDishesPlaceholder: "Buscar platillos...",
   recentSearchesLabel: "Búsquedas recientes",
   allCategoriesLabel: "Todos",
+  estimatedPrepPrefix: "Tiempo estimado:",
+  minutesUnit: "min",
+  orderReadyTitle: "¡Tu pedido está listo!",
+  orderReadySubtitle: "Recién preparado en cocina",
+  cafeSeatReadyHint: "¡Bienvenido! Elige platillos y envíalos directo a cocina.",
+  cafeNoWaiterNotice: "Modo autoservicio · Los pedidos van directo a cocina.",
 };

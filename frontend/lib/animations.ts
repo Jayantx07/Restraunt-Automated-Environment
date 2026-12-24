@@ -18,9 +18,9 @@ export function useGsapStagger(
   depsKey: string | number,
   options?: { y?: number; duration?: number; stagger?: number },
 ): void {
-  const y = options?.y ?? 14;
-  const duration = options?.duration ?? 0.42;
-  const stagger = options?.stagger ?? 0.045;
+  const y = options?.y ?? 8;
+  const duration = options?.duration ?? 0.22;
+  const stagger = options?.stagger ?? 0.015;
 
   useEffect(() => {
     const el = containerRef.current;

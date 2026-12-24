@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Bell,
   Check,
+  CheckCircle2,
   Clock,
   Gamepad2,
   Leaf,
@@ -18,7 +19,14 @@ import {
   Sparkles,
   Star,
   UtensilsCrossed,
+  X,
 } from "lucide-react";
+import type { ReadyNotificationPayload } from "@/backend/lib/realtime-broadcast";
+import {
+  notifyGuestOrderReady,
+  requestGuestNotificationPermission,
+} from "@/frontend/lib/ready-notification";
+import { createSupabaseBrowserClient } from "@/frontend/lib/supabase/client";
 import { calculateLineTotalPaise, formatRupeesFromPaise } from "@/backend/domain/money";
 import {
   canGuestAccessArcade,
@@ -142,11 +150,21 @@ export function GuestApp({
   const [devOpen, setDevOpen] = useState(false);
   const [tablePin, setTablePin] = useState("");
   const [arcadeOpen, setArcadeOpen] = useState(false);
+  const [readyNotice, setReadyNotice] = useState<ReadyNotificationPayload | null>(
+    null,
+  );
   const [, startArcadeTransition] = useTransition();
 
   const menuGridRef = useRef<HTMLDivElement | null>(null);
   const inFlightPollRef = useRef(false);
   const refreshSeqRef = useRef(0);
+  const prevConfirmedIdsRef = useRef<Set<string>>(
+    new Set(
+      initialData.rounds
+        .filter((r) => r.status === "confirmed")
+        .map((r) => r.id),
+    ),
+  );
   const dict = getDictionary(locale);
   const baseApi = `/api/guest/${encodeURIComponent(restaurantSlug)}/${encodeURIComponent(tableToken)}`;
 
@@ -155,78 +173,165 @@ export function GuestApp({
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3500);
   }, []);
 
-  const refreshState = useCallback(async () => {
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
-    const seq = ++refreshSeqRef.current;
-    const controller = new AbortController();
-    const abortTimer = window.setTimeout(() => controller.abort(), 12_000);
-    try {
-      const res = await fetch(`${baseApi}/state`, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        const next = (await res.json()) as GuestTableBootstrap;
-        if (seq >= refreshSeqRef.current) {
-          setData(next);
-          if (next.hasRated) setRatingSubmitted(true);
-          if (!canGuestAccessArcade(next.session.state)) {
-            setArcadeOpen(false);
+  const refreshState = useCallback(
+    async (lite = true) => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      const seq = ++refreshSeqRef.current;
+      const controller = new AbortController();
+      const abortTimer = window.setTimeout(() => controller.abort(), 12_000);
+      try {
+        const res = await fetch(
+          `${baseApi}/state${lite ? "?lite=1" : ""}`,
+          {
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
+        if (res.ok) {
+          const next = (await res.json()) as GuestTableBootstrap;
+          if (seq >= refreshSeqRef.current) {
+            const newlyServed = next.rounds.filter(
+              (r) =>
+                r.status === "served" &&
+                prevConfirmedIdsRef.current.has(r.id),
+            );
+            prevConfirmedIdsRef.current = new Set(
+              next.rounds
+                .filter((r) => r.status === "confirmed")
+                .map((r) => r.id),
+            );
+            if (newlyServed.length > 0) {
+              const latest = newlyServed[newlyServed.length - 1]!;
+              const summary = latest.items
+                .slice(0, 3)
+                .map((i) => `${i.qty}× ${i.name_snapshot}`)
+                .join(", ");
+              const notice: ReadyNotificationPayload = {
+                roundNo: latest.round_no,
+                itemsSummary: summary || `Round ${latest.round_no}`,
+                tableNumber: next.table.table_number,
+              };
+              setReadyNotice(notice);
+              notifyGuestOrderReady({
+                title: dict.orderReadyTitle,
+                body: `${notice.itemsSummary} · ${next.table.label}`,
+              });
+            }
+
+            setData((prev) => ({
+              ...next,
+              categories:
+                lite && prev.categories.length > 0
+                  ? prev.categories
+                  : next.categories,
+              menuItems:
+                lite && prev.menuItems.length > 0
+                  ? prev.menuItems
+                  : next.menuItems,
+              addons:
+                lite && prev.addons.length > 0 ? prev.addons : next.addons,
+              offers:
+                lite && prev.offers.length > 0 && next.offers.length === 0
+                  ? prev.offers
+                  : next.offers,
+            }));
+            if (next.hasRated) setRatingSubmitted(true);
+            if (!canGuestAccessArcade(next.session.state)) {
+              setArcadeOpen(false);
+            }
           }
         }
+      } catch {
+        // Ignore transient offline / aborted background polling errors
+      } finally {
+        window.clearTimeout(abortTimer);
       }
-    } catch {
-      // Ignore transient offline / aborted background polling errors
-    } finally {
-      window.clearTimeout(abortTimer);
-    }
-  }, [baseApi]);
+    },
+    [baseApi, dict.orderReadyTitle],
+  );
 
-  const pollStateIfIdle = useCallback(async () => {
-    if (inFlightPollRef.current) return;
-    inFlightPollRef.current = true;
-    try {
-      await refreshState();
-    } finally {
-      inFlightPollRef.current = false;
-    }
-  }, [refreshState]);
+  const pollStateIfIdle = useCallback(
+    async (lite = true) => {
+      if (inFlightPollRef.current) return;
+      inFlightPollRef.current = true;
+      try {
+        await refreshState(lite);
+      } finally {
+        inFlightPollRef.current = false;
+      }
+    },
+    [refreshState],
+  );
 
   useEffect(() => {
     const token = data.realtimeToken;
     let source: EventSource | null = null;
+    const supabase = createSupabaseBrowserClient();
+    const guestChannelName = data.realtimeGuestChannel;
+
+    const broadcastChannel =
+      supabase && guestChannelName
+        ? supabase
+            .channel(guestChannelName)
+            .on("broadcast", { event: "sync" }, ({ payload }) => {
+              const p = payload as
+                | { scope?: string; readyNotice?: ReadyNotificationPayload }
+                | undefined;
+              if (p?.scope === "order_ready" && p.readyNotice) {
+                setReadyNotice(p.readyNotice);
+                notifyGuestOrderReady({
+                  title: dict.orderReadyTitle,
+                  body: `${p.readyNotice.itemsSummary} · ${data.table.label}`,
+                });
+              }
+              void pollStateIfIdle(p?.scope !== "menu");
+            })
+            .subscribe()
+        : null;
 
     if (token && typeof EventSource !== "undefined") {
       source = new EventSource(
         `${baseApi}/events?token=${encodeURIComponent(token)}`,
       );
       source.addEventListener("refresh", () => {
-        void pollStateIfIdle();
+        void pollStateIfIdle(true);
       });
     }
 
     const onFocusOrVisible = () => {
       if (document.visibilityState === "visible") {
-        void pollStateIfIdle();
+        void pollStateIfIdle(true);
       }
     };
     window.addEventListener("focus", onFocusOrVisible);
     document.addEventListener("visibilitychange", onFocusOrVisible);
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void pollStateIfIdle();
+        void pollStateIfIdle(true);
       }
-    }, 4000);
+    }, 15_000);
 
     return () => {
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
       window.clearInterval(pollTimer);
       source?.close();
+      if (supabase && broadcastChannel) {
+        void supabase.removeChannel(broadcastChannel);
+      }
     };
-  }, [baseApi, data.realtimeToken, data.session.id, pollStateIfIdle]);
+  }, [
+    baseApi,
+    data.realtimeGuestChannel,
+    data.realtimeToken,
+    data.session.id,
+    data.table.label,
+    dict.orderReadyTitle,
+    pollStateIfIdle,
+  ]);
 
   const tableState = data.session.state;
+  const isCafeMode = data.settings.service_mode === "cafe_direct";
   const canEdit = canGuestEditCart(tableState);
   const canSubmit = canGuestSubmitOrder(tableState);
   const canRequestBill = canGuestRequestBill(tableState);
@@ -346,26 +451,46 @@ export function GuestApp({
     showToast(
       locale === "hi" ? "कार्ट में जोड़ा गया" : "Added to table cart",
     );
-    await refreshState();
+    await refreshState(true);
   }
 
   async function handleUpdateQty(itemId: string, qty: number) {
-    setBusy(true);
+    const prevSnapshot = data;
+    setData((curr) => ({
+      ...curr,
+      rounds: curr.rounds.map((r) =>
+        r.status !== "draft"
+          ? r
+          : {
+              ...r,
+              items:
+                qty <= 0
+                  ? r.items.filter((i) => i.id !== itemId)
+                  : r.items.map((i) =>
+                      i.id === itemId ? { ...i, qty } : i,
+                    ),
+            },
+      ),
+    }));
+
     try {
       const res = await fetch(`${baseApi}/cart/${itemId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ qty }),
       });
-      if (res.ok) {
-        await refreshState();
+      if (!res.ok) {
+        setData(prevSnapshot);
+        return;
       }
-    } finally {
-      setBusy(false);
+      void refreshState(true);
+    } catch {
+      setData(prevSnapshot);
     }
   }
 
   async function handleSendOrder() {
+    requestGuestNotificationPermission();
     setBusy(true);
     try {
       const res = await fetch(`${baseApi}/submit`, {
@@ -375,14 +500,20 @@ export function GuestApp({
           data.settings.require_table_pin ? { tablePin: tablePin.trim() } : {},
         ),
       });
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        autoConfirmed?: boolean;
+      };
       if (!res.ok) {
         showToast(body.error ?? "Could not send order.");
         return;
       }
       setTablePin("");
       setActiveTab("status");
-      await refreshState();
+      if (body.autoConfirmed) {
+        showToast(dict.inKitchenDesc);
+      }
+      await refreshState(true);
     } finally {
       setBusy(false);
     }
@@ -409,7 +540,7 @@ export function GuestApp({
         },
       }));
       setActiveTab("bill");
-      await refreshState();
+      await refreshState(true);
     } finally {
       setBusy(false);
     }
@@ -449,7 +580,7 @@ export function GuestApp({
         showToast(body.error ?? "Could not cancel order.");
         return;
       }
-      await refreshState();
+      await refreshState(true);
       showToast(dict.orderCancelledTitle);
     } finally {
       setBusy(false);
@@ -476,7 +607,7 @@ export function GuestApp({
         showToast(body.error ?? "Action failed.");
         return;
       }
-      await refreshState();
+      await refreshState(true);
     } finally {
       setBusy(false);
     }
@@ -667,16 +798,18 @@ export function GuestApp({
                   className="hidden sm:inline-flex"
                 />
 
-                <IconCircleButton
-                  disabled={busy}
-                  onClick={() => handleCallWaiter(false)}
-                  aria-label={dict.callWaiter}
-                  title={dict.callWaiter}
-                  variant="light"
-                  size="md"
-                >
-                  <Bell className="h-[18px] w-[18px] stroke-[1.9]" />
-                </IconCircleButton>
+                {!isCafeMode && (
+                  <IconCircleButton
+                    disabled={busy}
+                    onClick={() => handleCallWaiter(false)}
+                    aria-label={dict.callWaiter}
+                    title={dict.callWaiter}
+                    variant="light"
+                    size="md"
+                  >
+                    <Bell className="h-[18px] w-[18px] stroke-[1.9]" />
+                  </IconCircleButton>
+                )}
 
                 <IconCircleButton
                   onClick={() => setActiveTab("cart")}
@@ -730,6 +863,31 @@ export function GuestApp({
               {dict.billRequestedBanner}
             </div>
           )}
+          {readyNotice && (
+            <div
+              data-testid="order-ready-banner"
+              className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-[12px] text-emerald-900 shadow-2xs"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <div className="min-w-0">
+                  <p className="font-bold">{dict.orderReadyTitle}</p>
+                  <p className="truncate text-[11px] text-emerald-800">
+                    {readyNotice.itemsSummary} · {dict.roundPrefix}{" "}
+                    {readyNotice.roundNo}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReadyNotice(null)}
+                aria-label="Dismiss"
+                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/80 text-emerald-800"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Main Content */}
@@ -761,7 +919,9 @@ export function GuestApp({
                   <p className="mt-2.5 text-[14px] leading-relaxed text-[#7A7A7A]">
                     {tableState === "scanned"
                       ? dict.browsingLockedHint
-                      : dict.seatConfirmedHint}
+                      : isCafeMode
+                        ? dict.cafeSeatReadyHint
+                        : dict.seatConfirmedHint}
                   </p>
 
                   <div className="mt-6 space-y-3">
@@ -770,16 +930,18 @@ export function GuestApp({
                       onClick={() => setActiveTab("menu")}
                       rightIcon="chevrons"
                     />
-                    <SplitActionPill
-                      label={dict.orderWithWaiter}
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => handleCallWaiter(true)}
-                      rightIcon="custom"
-                      customRightNode={
-                        <Bell className="h-4 w-4 text-[#1E1E1E]" />
-                      }
-                    />
+                    {!isCafeMode && (
+                      <SplitActionPill
+                        label={dict.orderWithWaiter}
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => handleCallWaiter(true)}
+                        rightIcon="custom"
+                        customRightNode={
+                          <Bell className="h-4 w-4 text-[#1E1E1E]" />
+                        }
+                      />
+                    )}
                   </div>
 
                   {waiterComing && (
@@ -1229,16 +1391,24 @@ export function GuestApp({
                     )}
                   </div>
 
-                  {/* Strictly Waiting for waiter -> In kitchen -> Served, no timers */}
+                  {isCafeMode && (
+                    <p className="mt-3 rounded-2xl bg-[#F7F7F7] px-3.5 py-2 text-[12px] font-medium text-[#5A5A5A]">
+                      {dict.cafeNoWaiterNotice}
+                    </p>
+                  )}
+
+                  {/* Honest order status steps; queue ETA shown ONLY when Admin enabled it */}
                   <div className="mt-6 space-y-4">
-                    <StatusStep
-                      label={dict.waitingForWaiter}
-                      active={data.guestStatus === "waiting_for_waiter"}
-                      done={
-                        data.guestStatus === "in_kitchen" ||
-                        data.guestStatus === "served"
-                      }
-                    />
+                    {!isCafeMode && (
+                      <StatusStep
+                        label={dict.waitingForWaiter}
+                        active={data.guestStatus === "waiting_for_waiter"}
+                        done={
+                          data.guestStatus === "in_kitchen" ||
+                          data.guestStatus === "served"
+                        }
+                      />
+                    )}
                     <StatusStep
                       label={dict.inKitchen}
                       active={data.guestStatus === "in_kitchen"}
@@ -1254,6 +1424,11 @@ export function GuestApp({
                   {data.guestStatus === "in_kitchen" && (
                     <LazyWaitingExperience
                       dict={dict}
+                      estimatedMinutes={
+                        data.settings.kitchen_queue_eta_enabled
+                          ? (data.kitchenQueue?.estimatedMinutes ?? null)
+                          : null
+                      }
                       onOpenArcade={arcadeAvailable ? handleOpenArcade : undefined}
                     />
                   )}

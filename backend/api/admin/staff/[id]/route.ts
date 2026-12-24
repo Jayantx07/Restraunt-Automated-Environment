@@ -1,8 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { adminStaffUpdateSchema } from "@/backend/domain/schemas";
-import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import {
+  invalidateAdminAuthCache,
+  requireAdminApiContext,
+} from "@/backend/lib/admin-auth";
+import { invalidateStaffAuthCache } from "@/backend/lib/staff-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function PATCH(
   request: NextRequest,
@@ -52,13 +58,24 @@ export async function PATCH(
       return jsonError(error.message, 500);
     }
 
-    await appendAuditLog(auth.supabase, {
-      restaurantId: auth.session.restaurantId,
-      sessionId: null,
-      actorType: "admin",
-      actorId: auth.session.staffId,
-      action: parsed.data.active ? "staff_activated" : "staff_deactivated",
-      details: { staffId: id, name: target.name },
+    invalidateStaffAuthCache(id);
+    invalidateAdminAuthCache(id);
+
+    scheduleBackgroundTask(async () => {
+      await Promise.all([
+        appendAuditLog(auth.supabase, {
+          restaurantId: auth.session.restaurantId,
+          sessionId: null,
+          actorType: "admin",
+          actorId: auth.session.staffId,
+          action: parsed.data.active ? "staff_activated" : "staff_deactivated",
+          details: { staffId: id, name: target.name },
+        }),
+        broadcastRealtimeSync({
+          restaurantId: auth.session.restaurantId,
+          scope: "tables",
+        }),
+      ]);
     });
   }
 

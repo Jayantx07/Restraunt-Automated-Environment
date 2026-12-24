@@ -1,9 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { transitionTableState, type TableState } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
 import { createPrintJobForRound } from "@/backend/lib/printing/kot-service";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 const waiterOrderSchema = z.object({
@@ -130,7 +132,7 @@ export async function POST(
   const menuItemIds = [...new Set(parsed.data.items.map((i) => i.menuItemId))];
   const { data: menuRows } = await auth.supabase
     .from("menu_items")
-    .select("id, name_en, price_paise, available, variants")
+    .select("id, name_en, price_paise, prep_time_minutes, available, variants")
     .eq("restaurant_id", auth.session.restaurantId)
     .in("id", menuItemIds);
 
@@ -192,6 +194,9 @@ export async function POST(
       price_paise_snapshot: unitPricePaise,
       addons_paise_snapshot: 0,
       addons_snapshot: [],
+      prep_time_minutes_snapshot: Number(
+        (m as { prep_time_minutes?: number }).prep_time_minutes ?? 10,
+      ),
       qty: reqItem.qty,
       variant: reqItem.variant ?? null,
       quick_requests: [],
@@ -209,39 +214,49 @@ export async function POST(
     return jsonError(itemsErr.message, 500);
   }
 
-  await createPrintJobForRound(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    restaurantName: auth.session.restaurantName,
-    sessionId: sessionId!,
-    roundId: newRound.id,
-    tableNumber: table.table_number,
-    tableLabel: table.label,
-    roundNo: nextRoundNo,
-    isReprint: false,
-    waiterName: auth.session.name,
-  });
-
-  await supabaseResolveScanAlerts(
-    auth.supabase,
-    auth.session.restaurantId,
-    sessionId!,
-    nowIso,
-  );
-
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: sessionId!,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action: "round_confirmed",
-    details: {
+  await Promise.all([
+    createPrintJobForRound(auth.supabase, {
+      restaurantId: auth.session.restaurantId,
+      restaurantName: auth.session.restaurantName,
+      sessionId: sessionId!,
+      roundId: newRound.id,
       tableNumber: table.table_number,
+      tableLabel: table.label,
       roundNo: nextRoundNo,
-      itemCount: orderItemsToInsert.length,
-      source: parsed.data.source ?? "waiter_direct_order",
-      added_by: "waiter",
-      staff_id: auth.session.staffId,
-    },
+      isReprint: false,
+      waiterName: auth.session.name,
+    }),
+    supabaseResolveScanAlerts(
+      auth.supabase,
+      auth.session.restaurantId,
+      sessionId!,
+      nowIso,
+    ),
+  ]);
+
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: sessionId!,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action: "round_confirmed",
+        details: {
+          tableNumber: table.table_number,
+          roundNo: nextRoundNo,
+          itemCount: orderItemsToInsert.length,
+          source: parsed.data.source ?? "waiter_direct_order",
+          added_by: "waiter",
+          staff_id: auth.session.staffId,
+        },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: sessionId!,
+        scope: "kitchen",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true, roundNo: nextRoundNo }, { status: 201 });

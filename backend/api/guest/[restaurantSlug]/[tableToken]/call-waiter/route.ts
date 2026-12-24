@@ -1,11 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
 import { getClientIp, jsonError } from "@/backend/lib/http";
 import { checkRateLimit } from "@/backend/lib/rate-limit";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
 export async function POST(
@@ -50,13 +52,20 @@ export async function POST(
     type: "ring",
   });
 
-  await appendAuditLog(supabase, {
+  scheduleAuditLog(supabase, {
     restaurantId: ctx.restaurant.id,
     sessionId: session.id,
     actorType: "guest",
     action: "waiter_called",
     details: { tableNumber: ctx.table.table_number },
   });
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "alerts",
+    }),
+  );
 
   return NextResponse.json({ ok: true });
 }

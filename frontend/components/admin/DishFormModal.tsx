@@ -39,6 +39,9 @@ export function DishFormModal({
     dish?.spice_level ?? "",
   );
   const [serves, setServes] = useState(dish?.serves ? String(dish.serves) : "");
+  const [prepTimeMinutes, setPrepTimeMinutes] = useState(
+    String(dish?.prep_time_minutes ?? 10),
+  );
   const [isSignature, setIsSignature] = useState(dish?.is_signature ?? false);
   const [sortOrder, setSortOrder] = useState(String(dish?.sort_order ?? 1));
   const [available, setAvailable] = useState(dish?.available ?? true);
@@ -110,6 +113,12 @@ export function DishFormModal({
       .filter(Boolean)
       .slice(0, 8);
 
+    const parsedPrep = Math.round(Number(prepTimeMinutes));
+    const safePrep =
+      Number.isFinite(parsedPrep) && parsedPrep >= 1 && parsedPrep <= 180
+        ? parsedPrep
+        : 10;
+
     const payload = {
       categoryId,
       veg,
@@ -123,6 +132,7 @@ export function DishFormModal({
       tags,
       spiceLevel: spiceLevel || null,
       serves: serves ? Number(serves) : null,
+      prepTimeMinutes: safePrep,
       isSignature,
       variants: parsedVariants,
       available,
@@ -249,7 +259,7 @@ export function DishFormModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#8C8C8C]">
                 Base Price (₹) *
@@ -262,6 +272,22 @@ export function DishFormModal({
                 value={priceRupees}
                 onChange={(e) => setPriceRupees(e.target.value)}
                 placeholder="220"
+                className="mt-1 min-h-11 w-full rounded-2xl border border-[#EBEBEB] bg-[#F7F7F7] px-3.5 text-[13px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#8C8C8C]">
+                Prep Time (min) *
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={180}
+                required
+                value={prepTimeMinutes}
+                onChange={(e) => setPrepTimeMinutes(e.target.value)}
+                placeholder="10"
                 className="mt-1 min-h-11 w-full rounded-2xl border border-[#EBEBEB] bg-[#F7F7F7] px-3.5 text-[13px]"
               />
             </div>

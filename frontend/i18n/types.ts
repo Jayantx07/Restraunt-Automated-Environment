@@ -124,4 +124,10 @@ export interface Dictionary {
   searchDishesPlaceholder: string;
   recentSearchesLabel: string;
   allCategoriesLabel: string;
+  estimatedPrepPrefix: string;
+  minutesUnit: string;
+  orderReadyTitle: string;
+  orderReadySubtitle: string;
+  cafeSeatReadyHint: string;
+  cafeNoWaiterNotice: string;
 }

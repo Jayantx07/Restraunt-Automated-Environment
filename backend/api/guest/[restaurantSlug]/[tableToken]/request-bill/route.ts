@@ -3,13 +3,15 @@ import {
   canGuestRequestBill,
   transitionTableState,
 } from "@/backend/domain/table-state";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import {
-  appendAuditLog,
   getOrCreateActiveSession,
   resolveTableBySlugAndToken,
+  scheduleAuditLog,
 } from "@/backend/lib/guest-session";
 import { getClientIp, jsonError } from "@/backend/lib/http";
 import { checkRateLimit } from "@/backend/lib/rate-limit";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { createSupabaseAdminClient } from "@/backend/lib/supabase/server";
 
 export async function POST(
@@ -60,26 +62,34 @@ export async function POST(
     return jsonError(transition.reason, 409);
   }
 
-  await supabase
-    .from("table_sessions")
-    .update({ state: transition.nextState })
-    .eq("id", session.id)
-    .eq("restaurant_id", ctx.restaurant.id);
+  await Promise.all([
+    supabase
+      .from("table_sessions")
+      .update({ state: transition.nextState })
+      .eq("id", session.id)
+      .eq("restaurant_id", ctx.restaurant.id),
+    supabase.from("staff_alerts").insert({
+      restaurant_id: ctx.restaurant.id,
+      table_id: ctx.table.id,
+      session_id: session.id,
+      type: "bill_requested",
+    }),
+  ]);
 
-  await supabase.from("staff_alerts").insert({
-    restaurant_id: ctx.restaurant.id,
-    table_id: ctx.table.id,
-    session_id: session.id,
-    type: "bill_requested",
-  });
-
-  await appendAuditLog(supabase, {
+  scheduleAuditLog(supabase, {
     restaurantId: ctx.restaurant.id,
     sessionId: session.id,
     actorType: "guest",
     action: "bill_requested",
     details: { tableNumber: ctx.table.table_number },
   });
+  scheduleBackgroundTask(() =>
+    broadcastRealtimeSync({
+      restaurantId: ctx.restaurant.id,
+      sessionId: session.id,
+      scope: "alerts",
+    }),
+  );
 
   return NextResponse.json({ ok: true, state: transition.nextState });
 }

@@ -34,6 +34,12 @@ export function SettingsTab({
   const [kitchenMode, setKitchenMode] = useState<
     "screen_only" | "thermal_printer"
   >(settings.kitchen_mode ?? "screen_only");
+  const [serviceMode, setServiceMode] = useState<"waiter" | "cafe_direct">(
+    settings.service_mode ?? "waiter",
+  );
+  const [kitchenQueueEtaEnabled, setKitchenQueueEtaEnabled] = useState(
+    Boolean(settings.kitchen_queue_eta_enabled ?? false),
+  );
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -72,6 +78,8 @@ export function SettingsTab({
           googleReviewUrl: googleReviewUrl.trim(),
           requireTablePin,
           kitchenMode,
+          serviceMode,
+          kitchenQueueEtaEnabled,
         }),
       });
       const data = (await res.json()) as { error?: string };
@@ -210,6 +218,69 @@ export function SettingsTab({
           <span className="block text-[12px] text-[#8C8C8C]">
             When enabled, guests must type the 4-digit PIN shown on the
             waiter&apos;s table card before submitting an order.
+          </span>
+        </span>
+      </label>
+
+      <div className="rounded-2xl border border-[#EBEBEB] bg-[#F7F7F7] p-4">
+        <label className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#8C8C8C]">
+          Service Flow Mode (Waiter vs Cafe)
+        </label>
+        <p className="mt-0.5 text-[12px] text-[#8C8C8C]">
+          Switch to Cafe / Self-Service mode when you have no waiters — QR scans
+          auto-seat guests and orders go straight to Kitchen &amp; Admin.
+        </p>
+        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setServiceMode("waiter")}
+            className={`cursor-pointer rounded-2xl border px-4 py-3 text-left text-[12px] transition ${
+              serviceMode === "waiter"
+                ? "border-[#F55905] bg-[#FFF2EA] text-[#1E1E1E]"
+                : "border-[#EBEBEB] bg-white text-[#5A5A5A] hover:bg-[#FAFAFA]"
+            }`}
+          >
+            <span className="block font-bold">
+              Waiter Service (Traditional)
+            </span>
+            <span className="mt-0.5 block text-[11px] text-[#8C8C8C]">
+              Waiter confirms seating and approves orders before kitchen.
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setServiceMode("cafe_direct")}
+            className={`cursor-pointer rounded-2xl border px-4 py-3 text-left text-[12px] transition ${
+              serviceMode === "cafe_direct"
+                ? "border-[#F55905] bg-[#FFF2EA] text-[#1E1E1E]"
+                : "border-[#EBEBEB] bg-white text-[#5A5A5A] hover:bg-[#FAFAFA]"
+            }`}
+          >
+            <span className="block font-bold">
+              Cafe / Self-Service (No Waiter)
+            </span>
+            <span className="mt-0.5 block text-[11px] text-[#8C8C8C]">
+              Guest confirms order and it goes straight to the Kitchen Screen.
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <label className="flex items-start gap-3 rounded-2xl border border-[#EBEBEB] bg-[#F7F7F7] p-4 text-[13px]">
+        <input
+          type="checkbox"
+          checked={kitchenQueueEtaEnabled}
+          onChange={(e) => setKitchenQueueEtaEnabled(e.target.checked)}
+          className="mt-0.5 h-4 w-4 rounded accent-[#F55905]"
+        />
+        <span>
+          <span className="block font-semibold text-[#1E1E1E]">
+            Enable Kitchen Queue &amp; Estimated Prep Time on Guest Screen
+          </span>
+          <span className="block text-[12px] text-[#8C8C8C]">
+            Calculates live queue wait time from each dish&apos;s prep duration
+            (identical dishes in the queue are batched together and counted
+            once). When off, no timers or estimates are shown to guests.
           </span>
         </span>
       </label>

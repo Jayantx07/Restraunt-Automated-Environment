@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 /**
@@ -55,13 +57,22 @@ export async function POST(
     return jsonError("Alert was already claimed by another waiter.", 409);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: claimed.session_id,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action: "alert_claimed",
-    details: { alertId: claimed.id, type: claimed.type },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: claimed.session_id,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action: "alert_claimed",
+        details: { alertId: claimed.id, type: claimed.type },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: claimed.session_id,
+        scope: "alerts",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true });

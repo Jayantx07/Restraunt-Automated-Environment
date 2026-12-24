@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Bell,
   Check,
+  ChefHat,
   Flame,
   LayoutGrid,
   Leaf,
@@ -64,90 +65,88 @@ export function StaffApp({ initialData }: StaffAppProps) {
   >([]);
 
   const boardRef = useRef<HTMLDivElement | null>(null);
+  const inFlightRefreshRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3500);
   }, []);
 
-  const refreshBoard = useCallback(async () => {
-    if (typeof navigator !== "undefined" && !navigator.onLine) return;
-    try {
-      const res = await fetch("/api/staff/board", { cache: "no-store" });
-      if (res.status === 401) {
-        router.refresh();
-        return;
+  const refreshBoard = useCallback(
+    async (lite = true) => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (inFlightRefreshRef.current) return;
+      inFlightRefreshRef.current = true;
+      try {
+        const res = await fetch(
+          lite ? "/api/staff/board?lite=1" : "/api/staff/board",
+          { cache: "no-store" },
+        );
+        if (res.status === 401) {
+          router.refresh();
+          return;
+        }
+        if (res.ok) {
+          const next = (await res.json()) as StaffBoardBootstrap;
+          setData((prev) => ({
+            ...next,
+            menuCategories:
+              next.lite && prev.menuCategories.length > 0
+                ? prev.menuCategories
+                : next.menuCategories,
+            menuItems:
+              next.lite && prev.menuItems.length > 0
+                ? prev.menuItems
+                : next.menuItems,
+          }));
+        }
+      } catch {
+        // Ignore transient offline / aborted background polling errors
+      } finally {
+        inFlightRefreshRef.current = false;
       }
-      if (res.ok) {
-        const next = (await res.json()) as StaffBoardBootstrap;
-        setData(next);
-      }
-    } catch {
-      // Ignore transient offline / aborted background polling errors
-    }
-  }, [router]);
+    },
+    [router],
+  );
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
-    const restId = data.staff.restaurantId;
+    const channelName = data.realtimeStaffChannel;
 
-    const channel = supabase
-      ? supabase
-          .channel(`staff-board-${restId}`)
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "table_sessions",
-              filter: `restaurant_id=eq.${restId}`,
-            },
-            () => void refreshBoard(),
-          )
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "order_rounds",
-              filter: `restaurant_id=eq.${restId}`,
-            },
-            () => void refreshBoard(),
-          )
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "print_jobs",
-              filter: `restaurant_id=eq.${restId}`,
-            },
-            () => void refreshBoard(),
-          )
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "staff_alerts",
-              filter: `restaurant_id=eq.${restId}`,
-            },
-            () => void refreshBoard(),
-          )
-          .subscribe()
-      : null;
+    const channel =
+      supabase && channelName
+        ? supabase
+            .channel(channelName)
+            .on("broadcast", { event: "sync" }, ({ payload }) => {
+              const scope = (payload as { scope?: string } | undefined)?.scope;
+              void refreshBoard(scope !== "menu");
+            })
+            .subscribe()
+        : null;
 
     const timer = setInterval(() => {
-      void refreshBoard();
-    }, 15_000);
+      if (document.visibilityState === "visible") {
+        void refreshBoard(true);
+      }
+    }, 20_000);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshBoard(true);
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
 
     return () => {
       clearInterval(timer);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
       if (supabase && channel) {
         void supabase.removeChannel(channel);
       }
     };
-  }, [data.staff.restaurantId, refreshBoard]);
+  }, [data.realtimeStaffChannel, refreshBoard]);
 
   useGsapStagger(boardRef, ".staff-table-card", filterTab);
 
@@ -184,6 +183,108 @@ export function StaffApp({ initialData }: StaffAppProps) {
       confirmUnservedPaid = true;
     }
 
+    // Optimistic UI update for non-destructive / instant transitions
+    const prevSnapshot = data;
+    if (action === "seat_confirm") {
+      setData((prev) => ({
+        ...prev,
+        openAlerts: prev.openAlerts.filter(
+          (a) => !(a.table_id === table.id && a.type === "scan"),
+        ),
+        tables: prev.tables.map((t) =>
+          t.id === table.id ? { ...t, state: "seated" } : t,
+        ),
+      }));
+    } else if (action === "confirm_order") {
+      setData((prev) => ({
+        ...prev,
+        openAlerts: prev.openAlerts.filter(
+          (a) => !(a.table_id === table.id && a.type === "order_pending"),
+        ),
+        tables: prev.tables.map((t) =>
+          t.id === table.id
+            ? {
+                ...t,
+                state: "in_kitchen",
+                derivedStatus: {
+                  ...t.derivedStatus,
+                  status: "in_kitchen",
+                  guestStatus: "in_kitchen",
+                  hasUnservedRounds: true,
+                },
+                rounds: t.rounds.map((r) =>
+                  r.status === "pending" ? { ...r, status: "confirmed" } : r,
+                ),
+              }
+            : t,
+        ),
+      }));
+    } else if (action === "mark_served") {
+      setData((prev) => ({
+        ...prev,
+        tables: prev.tables.map((t) =>
+          t.id === table.id
+            ? {
+                ...t,
+                state: "served",
+                derivedStatus: {
+                  ...t.derivedStatus,
+                  status: "served",
+                  guestStatus: "served",
+                  hasUnservedRounds: false,
+                },
+                rounds: t.rounds.map((r) =>
+                  r.status === "confirmed" ? { ...r, status: "served" } : r,
+                ),
+              }
+            : t,
+        ),
+      }));
+    } else if (action === "mark_paid") {
+      const closed = options?.closeAfterPaid === true;
+      setData((prev) => ({
+        ...prev,
+        openAlerts: prev.openAlerts.filter((a) => a.table_id !== table.id),
+        tables: prev.tables.map((t) =>
+          t.id === table.id
+            ? {
+                ...t,
+                state: closed ? "empty" : "paid",
+                rounds: closed ? [] : t.rounds,
+                derivedStatus: {
+                  ...t.derivedStatus,
+                  isBillRequested: false,
+                  isPaid: !closed,
+                },
+              }
+            : t,
+        ),
+      }));
+    } else if (action === "clear_table") {
+      setData((prev) => ({
+        ...prev,
+        openAlerts: prev.openAlerts.filter((a) => a.table_id !== table.id),
+        tables: prev.tables.map((t) =>
+          t.id === table.id
+            ? {
+                ...t,
+                state: "empty",
+                session_id: null,
+                table_pin: null,
+                rounds: [],
+                derivedStatus: {
+                  status: "none",
+                  guestStatus: null,
+                  isBillRequested: false,
+                  isPaid: false,
+                  hasUnservedRounds: false,
+                },
+              }
+            : t,
+        ),
+      }));
+    }
+
     setBusyKey(
       options?.closeAfterPaid
         ? `${table.id}:mark_paid_close`
@@ -202,6 +303,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
       });
       const body = (await res.json()) as { error?: string };
       if (!res.ok) {
+        setData(prevSnapshot);
         showToast(body.error ?? "Action failed.");
         return;
       }
@@ -214,7 +316,7 @@ export function StaffApp({ initialData }: StaffAppProps) {
               ? `Table ${table.table_number} closed & ready for next guests.`
               : `Table ${table.table_number} updated.`,
       );
-      await refreshBoard();
+      void refreshBoard(true);
     } finally {
       setBusyKey(null);
     }
@@ -255,21 +357,33 @@ export function StaffApp({ initialData }: StaffAppProps) {
   }
 
   async function handleClaimAlert(alertId: string) {
-    setBusyKey(`claim:${alertId}`);
+    // Instant optimistic UI update so clicking "I am going" reacts in 0ms
+    const prevSnapshot = data;
+    setData((prev) => ({
+      ...prev,
+      openAlerts: prev.openAlerts.map((a) =>
+        a.id === alertId
+          ? { ...a, claimed_by_staff_id: prev.staff.staffId }
+          : a,
+      ),
+    }));
+    showToast("Alert claimed.");
+
     try {
       const res = await fetch(`/api/staff/alerts/${alertId}/claim`, {
         method: "POST",
       });
       const body = (await res.json()) as { error?: string };
       if (!res.ok) {
+        setData(prevSnapshot);
         showToast(body.error ?? "Alert already claimed.");
-        await refreshBoard();
+        void refreshBoard(true);
         return;
       }
-      showToast("Alert claimed.");
-      await refreshBoard();
-    } finally {
-      setBusyKey(null);
+      void refreshBoard(true);
+    } catch {
+      setData(prevSnapshot);
+      showToast("Network error — could not claim alert.");
     }
   }
 
@@ -422,6 +536,16 @@ export function StaffApp({ initialData }: StaffAppProps) {
           avatarFallback={data.staff.name}
           rightActions={
             <>
+              <Link href="/kitchen">
+                <IconCircleButton
+                  aria-label="Kitchen Screen"
+                  title="Kitchen Screen"
+                  variant="light"
+                  size="sm"
+                >
+                  <ChefHat className="h-4 w-4" />
+                </IconCircleButton>
+              </Link>
               <Link href="/station">
                 <IconCircleButton
                   aria-label="KOT Print Station"

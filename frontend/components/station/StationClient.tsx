@@ -19,6 +19,7 @@ interface StationClientProps {
   restaurantId: string;
   restaurantName: string;
   kitchenMode?: KitchenMode;
+  realtimeStaffChannel?: string;
   initialJobs: PrintJobDTO[];
 }
 
@@ -26,6 +27,7 @@ export function StationClient({
   restaurantId,
   restaurantName,
   kitchenMode = "screen_only",
+  realtimeStaffChannel,
   initialJobs,
 }: StationClientProps) {
   const router = useRouter();
@@ -74,27 +76,22 @@ export function StationClient({
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
-    const channel = supabase
-      ? supabase
-          .channel(`station-print-jobs-${restaurantId}`)
-          .on(
-            "postgres_changes",
-            {
-              event: "*",
-              schema: "public",
-              table: "print_jobs",
-              filter: `restaurant_id=eq.${restaurantId}`,
-            },
-            () => void refreshJobs(),
-          )
-          .subscribe()
-      : null;
+    const channelName = realtimeStaffChannel;
+    const channel =
+      supabase && channelName
+        ? supabase
+            .channel(channelName)
+            .on("broadcast", { event: "sync" }, () => {
+              void refreshJobs();
+            })
+            .subscribe()
+        : null;
 
     void sendHeartbeat();
     const timer = setInterval(() => {
       void sendHeartbeat();
       void refreshJobs();
-    }, 15_000);
+    }, 20_000);
 
     return () => {
       clearInterval(timer);
@@ -102,7 +99,7 @@ export function StationClient({
         void supabase.removeChannel(channel);
       }
     };
-  }, [restaurantId, refreshJobs, sendHeartbeat]);
+  }, [realtimeStaffChannel, restaurantId, refreshJobs, sendHeartbeat]);
 
   const queuedJobs = useMemo(
     () => jobs.filter((j) => j.status === "queued"),

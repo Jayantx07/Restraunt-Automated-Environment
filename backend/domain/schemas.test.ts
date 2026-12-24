@@ -86,5 +86,12 @@ describe("domain zod schemas", () => {
     expect(
       adminStaffCreateSchema.safeParse({ name: "Ramesh", pin: "56" }).success,
     ).toBe(false);
+
+    expect(
+      adminMenuItemPatchSchema.safeParse({ prepTimeMinutes: 12 }).success,
+    ).toBe(true);
+    expect(
+      adminMenuItemPatchSchema.safeParse({ prepTimeMinutes: 0 }).success,
+    ).toBe(false);
   });
 });

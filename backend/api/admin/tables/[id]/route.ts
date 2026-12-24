@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function DELETE(
   _request: NextRequest,
@@ -39,13 +41,21 @@ export async function DELETE(
     return jsonError(error?.message ?? "Table not found.", 404);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "table_removed",
-    details: { tableId: data.id, tableNumber: data.table_number },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "table_removed",
+        details: { tableId: data.id, tableNumber: data.table_number },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "tables",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true });

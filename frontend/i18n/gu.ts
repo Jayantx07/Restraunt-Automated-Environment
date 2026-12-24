@@ -126,4 +126,10 @@ export const gu: Dictionary = {
   searchDishesPlaceholder: "મનપસંદ વાનગીઓ શોધો...",
   recentSearchesLabel: "તાજેતરની શોધ",
   allCategoriesLabel: "બધા",
+  estimatedPrepPrefix: "અંદાજિત સમય:",
+  minutesUnit: "મિનિટ",
+  orderReadyTitle: "તમારો ઓર્ડર તૈયાર છે!",
+  orderReadySubtitle: "રસોડામાં તાજો તૈયાર થઈ ગયો છે",
+  cafeSeatReadyHint: "સ્વાગત છે! વાનગીઓ પસંદ કરો અને સીધો રસોડામાં ઓર્ડર મોકલો.",
+  cafeNoWaiterNotice: "સેલ્ફ-સર્વિસ મોડ · ઓર્ડર સીધા રસોડામાં જાય છે.",
 };

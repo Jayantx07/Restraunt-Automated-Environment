@@ -47,6 +47,8 @@ describe("Guest OfflineBanner & Rating screen checks (Items 9 & 10)", () => {
     );
     expect(guestApp).toContain('data.guestStatus === "in_kitchen"');
     expect(guestApp).toContain("canGuestAccessArcade(tableState)");
+    expect(guestApp).toContain("data.settings.kitchen_queue_eta_enabled");
+    expect(guestApp).toContain("order-ready-banner");
     expect(guestApp).toContain("next/dynamic");
     expect(guestApp).toContain("ssr: false");
 

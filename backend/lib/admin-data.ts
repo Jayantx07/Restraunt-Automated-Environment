@@ -1,12 +1,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { shouldEscalateAlert, type AlertType } from "@/backend/domain/alerts";
 import {
+  buildKitchenDishBatches,
+  type KitchenQueueItemInput,
+} from "@/backend/domain/kitchen-queue";
+import {
   calculateCartWithOffers,
   type CartOfferItem,
   type Offer,
 } from "@/backend/domain/offers";
 import type { TableState } from "@/backend/domain/table-state";
 import type { AdminSession } from "@/backend/lib/admin-auth";
+import { getStaffSyncChannel } from "@/backend/lib/realtime-broadcast";
 import type {
   AdminAddonDTO,
   AdminAuditLogDTO,
@@ -81,8 +86,10 @@ export function isRemovalAuditAction(action: string): boolean {
 export async function loadAdminDashboardData(
   supabase: SupabaseClient,
   session: AdminSession,
+  options: { lite?: boolean } = {},
 ): Promise<AdminDashboardBootstrap | null> {
   const restaurantId = session.restaurantId;
+  const lite = options.lite === true;
   const startOfTodayIso = getStartOfTodayIso();
   const now = new Date();
 
@@ -110,29 +117,38 @@ export async function loadAdminDashboardData(
     supabase
       .from("restaurant_settings")
       .select(
-        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode",
+        "scan_timeout_minutes, alert_escalation_minutes, google_review_url, require_table_pin, kitchen_mode, service_mode, kitchen_queue_eta_enabled",
       )
       .eq("restaurant_id", restaurantId)
       .maybeSingle(),
-    supabase
-      .from("menu_categories")
-      .select("id, name_en, name_hi, sort_order, active")
-      .eq("restaurant_id", restaurantId)
-      .order("sort_order", { ascending: true }),
-    supabase
-      .from("menu_items")
-      .select(
-        "id, category_id, veg, name_en, name_hi, subtitle_en, subtitle_hi, description, photo_url, tags, spice_level, serves, is_signature, variants, price_paise, available, sort_order",
-      )
-      .eq("restaurant_id", restaurantId)
-      .order("is_signature", { ascending: false })
-      .order("sort_order", { ascending: true })
-      .order("name_en", { ascending: true }),
-    supabase
-      .from("addon_options")
-      .select("id, category_id, name_en, name_hi, price_paise, active")
-      .eq("restaurant_id", restaurantId)
-      .order("name_en", { ascending: true }),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("menu_categories")
+          .select("id, name_en, name_hi, sort_order, active")
+          .eq("restaurant_id", restaurantId)
+          .order("sort_order", { ascending: true }),
+    lite
+      ? supabase
+          .from("menu_items")
+          .select("id, category_id, veg, prep_time_minutes")
+          .eq("restaurant_id", restaurantId)
+      : supabase
+          .from("menu_items")
+          .select(
+            "id, category_id, veg, name_en, name_hi, subtitle_en, subtitle_hi, description, photo_url, tags, spice_level, serves, is_signature, variants, price_paise, prep_time_minutes, available, sort_order",
+          )
+          .eq("restaurant_id", restaurantId)
+          .order("is_signature", { ascending: false })
+          .order("sort_order", { ascending: true })
+          .order("name_en", { ascending: true }),
+    lite
+      ? Promise.resolve({ data: null })
+      : supabase
+          .from("addon_options")
+          .select("id, category_id, name_en, name_hi, price_paise, active")
+          .eq("restaurant_id", restaurantId)
+          .order("name_en", { ascending: true }),
     supabase
       .from("offers")
       .select("*")
@@ -221,25 +237,28 @@ export async function loadAdminDashboardData(
   }));
 
   const categories = (categoriesRes.data ?? []) as AdminCategoryDTO[];
-  const menuItems: AdminMenuItemDTO[] = (menuItemsRes.data ?? []).map((row) => ({
-    id: row.id,
-    category_id: row.category_id,
+  const menuItems: AdminMenuItemDTO[] = (
+    (menuItemsRes.data ?? []) as Array<Record<string, unknown>>
+  ).map((row) => ({
+    id: String(row.id),
+    category_id: String(row.category_id),
     veg: Boolean(row.veg),
-    name_en: row.name_en,
-    name_hi: row.name_hi,
-    subtitle_en: row.subtitle_en,
-    subtitle_hi: row.subtitle_hi,
-    description: row.description,
-    photo_url: row.photo_url,
-    tags: Array.isArray(row.tags) ? row.tags : [],
-    spice_level: row.spice_level ?? null,
-    serves: row.serves ?? null,
+    name_en: String(row.name_en ?? ""),
+    name_hi: (row.name_hi as string | null) ?? null,
+    subtitle_en: (row.subtitle_en as string | null) ?? null,
+    subtitle_hi: (row.subtitle_hi as string | null) ?? null,
+    description: (row.description as string | null) ?? null,
+    photo_url: (row.photo_url as string | null) ?? null,
+    tags: Array.isArray(row.tags) ? (row.tags as string[]) : [],
+    spice_level: (row.spice_level as AdminMenuItemDTO["spice_level"]) ?? null,
+    serves: (row.serves as number | null) ?? null,
     is_signature: Boolean(row.is_signature),
     variants: Array.isArray(row.variants)
       ? (row.variants as DishVariant[])
       : [],
-    price_paise: Number(row.price_paise),
-    available: Boolean(row.available),
+    price_paise: Number(row.price_paise ?? 0),
+    prep_time_minutes: Number(row.prep_time_minutes ?? 10),
+    available: Boolean(row.available ?? true),
     sort_order: Number(row.sort_order ?? 0),
   }));
 
@@ -371,6 +390,7 @@ export async function loadAdminDashboardData(
   });
 
   const kitchenOrders: AdminKitchenTableDTO[] = [];
+  const activeKitchenQueueInputs: KitchenQueueItemInput[] = [];
   if (activeSessionIds.length > 0) {
     const { data: kitchenRoundsRaw } = await supabase
       .from("order_rounds")
@@ -392,18 +412,25 @@ export async function loadAdminDashboardData(
 
     const kitchenRoundIds = kitchenRoundRows.map((r) => r.id);
     const itemsByKitchenRound = new Map<string, AdminKitchenItemDTO[]>();
+    const rawItemsByKitchenRound = new Map<
+      string,
+      Array<{ menu_item_id: string; name_snapshot: string; qty: number; prep: number }>
+    >();
 
     if (kitchenRoundIds.length > 0) {
       const { data: kitchenItemsRaw } = await supabase
         .from("order_items")
         .select(
-          "id, round_id, menu_item_id, name_snapshot, qty, variant, notes, added_by, staff_id",
+          "id, round_id, menu_item_id, name_snapshot, qty, variant, notes, added_by, staff_id, prep_time_minutes_snapshot",
         )
         .eq("restaurant_id", restaurantId)
         .in("round_id", kitchenRoundIds)
         .order("created_at", { ascending: true });
 
       const vegByMenuId = new Map(menuItems.map((m) => [m.id, m.veg]));
+      const prepByMenuId = new Map(
+        menuItems.map((m) => [m.id, m.prep_time_minutes]),
+      );
 
       for (const item of kitchenItemsRaw ?? []) {
         const list = itemsByKitchenRound.get(item.round_id) ?? [];
@@ -421,13 +448,47 @@ export async function loadAdminDashboardData(
           staff_name: staffName,
         });
         itemsByKitchenRound.set(item.round_id, list);
+
+        const rawList = rawItemsByKitchenRound.get(item.round_id) ?? [];
+        rawList.push({
+          menu_item_id: String(item.menu_item_id),
+          name_snapshot: item.name_snapshot,
+          qty: Number(item.qty),
+          prep: Number(
+            item.prep_time_minutes_snapshot ??
+              prepByMenuId.get(String(item.menu_item_id)) ??
+              10,
+          ),
+        });
+        rawItemsByKitchenRound.set(item.round_id, rawList);
       }
     }
 
     const roundsByKitchenSession = new Map<string, AdminKitchenRoundDTO[]>();
+    const tableNumBySessionId = new Map(
+      tables
+        .filter((t) => t.session_id)
+        .map((t) => [t.session_id!, t.table_number]),
+    );
     for (const r of kitchenRoundRows) {
       const items = itemsByKitchenRound.get(r.id) ?? [];
       if (items.length === 0) continue;
+      if (r.status === "confirmed") {
+        const tNum = tableNumBySessionId.get(r.session_id) ?? 0;
+        const confirmedAt = r.confirmed_at ?? r.created_at;
+        for (const ri of rawItemsByKitchenRound.get(r.id) ?? []) {
+          activeKitchenQueueInputs.push({
+            menuItemId: ri.menu_item_id,
+            name: ri.name_snapshot,
+            qty: ri.qty,
+            prepTimeMinutes: ri.prep,
+            confirmedAt,
+            roundId: r.id,
+            sessionId: r.session_id,
+            tableNumber: tNum,
+          });
+        }
+      }
       const roundWaiter =
         items.find((i) => i.staff_name)?.staff_name ??
         lastWaiterBySessionId.get(r.session_id) ??
@@ -460,6 +521,7 @@ export async function loadAdminDashboardData(
       });
     }
   }
+  const kitchenBatches = buildKitchenDishBatches(activeKitchenQueueInputs, now);
 
   const auditLogs: AdminAuditLogDTO[] = (auditLogsRes.data ?? []).map((row) => {
     const action = String(row.action);
@@ -631,13 +693,21 @@ export async function loadAdminDashboardData(
         settingsRes.data?.kitchen_mode === "thermal_printer"
           ? "thermal_printer"
           : "screen_only",
+      service_mode:
+        settingsRes.data?.service_mode === "cafe_direct"
+          ? "cafe_direct"
+          : "waiter",
+      kitchen_queue_eta_enabled: Boolean(
+        settingsRes.data?.kitchen_queue_eta_enabled ?? false,
+      ),
     },
     categories,
-    menuItems,
+    menuItems: lite ? [] : menuItems,
     addons,
-    offers,
+    offers: lite ? [] : offers,
     tables,
     kitchenOrders,
+    kitchenBatches,
     openAlerts,
     auditLogs,
     staff,
@@ -650,5 +720,7 @@ export async function loadAdminDashboardData(
       averageRating,
       ratingCount,
     },
+    realtimeStaffChannel: getStaffSyncChannel(restaurantId),
+    ...(lite ? { lite: true } : {}),
   };
 }

@@ -1,5 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
+let cachedAdminClient: SupabaseClient | null = null;
+let cachedEnvSignature = "";
+
 export function isSupabaseConfigured(): boolean {
   return Boolean(
     process.env.NEXT_PUBLIC_SUPABASE_URL &&
@@ -10,6 +13,8 @@ export function isSupabaseConfigured(): boolean {
 
 /**
  * Server-only Supabase client using the service role key.
+ * Reuses a module-level singleton per warm serverless instance to avoid
+ * per-request client construction and preserve HTTP keep-alive connections.
  * All API routes validate tableToken / staff session and scope every query by restaurant_id.
  */
 export function createSupabaseAdminClient(): SupabaseClient | null {
@@ -18,10 +23,17 @@ export function createSupabaseAdminClient(): SupabaseClient | null {
   if (!url || !serviceKey) {
     return null;
   }
-  return createClient(url, serviceKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  });
+
+  const signature = `${url}:${serviceKey.slice(-12)}`;
+  if (!cachedAdminClient || cachedEnvSignature !== signature) {
+    cachedAdminClient = createClient(url, serviceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+    cachedEnvSignature = signature;
+  }
+
+  return cachedAdminClient;
 }

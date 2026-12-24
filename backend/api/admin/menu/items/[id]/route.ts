@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { adminMenuItemPatchSchema } from "@/backend/domain/schemas";
 import { requireAdminApiContext } from "@/backend/lib/admin-auth";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 
 export async function PATCH(
   request: NextRequest,
@@ -43,6 +45,8 @@ export async function PATCH(
   if (d.isSignature !== undefined) updates.is_signature = d.isSignature;
   if (d.variants !== undefined) updates.variants = d.variants;
   if (d.pricePaise !== undefined) updates.price_paise = d.pricePaise;
+  if (d.prepTimeMinutes !== undefined)
+    updates.prep_time_minutes = d.prepTimeMinutes;
   if (d.available !== undefined) updates.available = d.available;
   if (d.sortOrder !== undefined) updates.sort_order = d.sortOrder;
 
@@ -71,18 +75,26 @@ export async function PATCH(
         ? "dish_price_updated"
         : "dish_updated";
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action,
-    details: {
-      dishId: data.id,
-      nameEn: data.name_en,
-      available: data.available,
-      pricePaise: data.price_paise,
-    },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action,
+        details: {
+          dishId: data.id,
+          nameEn: data.name_en,
+          available: data.available,
+          pricePaise: data.price_paise,
+        },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({ item: data });
@@ -129,13 +141,21 @@ export async function DELETE(
     return jsonError(error.message, 500);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: null,
-    actorType: "admin",
-    actorId: auth.session.staffId,
-    action: "dish_deleted",
-    details: { dishId: id, nameEn: existing.name_en },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: null,
+        actorType: "admin",
+        actorId: auth.session.staffId,
+        action: "dish_deleted",
+        details: { dishId: id, nameEn: existing.name_en },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        scope: "menu",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true });

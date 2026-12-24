@@ -3,6 +3,7 @@ import type {
   DerivedTableStatusResult,
   GuestOrderStatus,
   OrderRoundStatus,
+  ServiceMode,
   TableState,
 } from "@/backend/domain/table-state";
 
@@ -35,6 +36,7 @@ export interface MenuItemDTO {
   is_signature: boolean;
   variants: DishVariant[];
   price_paise: number;
+  prep_time_minutes: number;
   sort_order: number;
 }
 
@@ -91,6 +93,12 @@ export interface OrderRoundDTO {
   items: OrderItemDTO[];
 }
 
+export interface GuestKitchenQueueDTO {
+  estimatedMinutes: number | null;
+  aheadOrdersCount: number;
+  uniqueDishesCount: number;
+}
+
 export interface GuestTableBootstrap {
   restaurant: {
     id: string;
@@ -103,6 +111,8 @@ export interface GuestTableBootstrap {
     scan_timeout_minutes: number;
     alert_escalation_minutes: number;
     require_table_pin: boolean;
+    service_mode: ServiceMode;
+    kitchen_queue_eta_enabled: boolean;
   };
   table: {
     id: string;
@@ -116,6 +126,7 @@ export interface GuestTableBootstrap {
   };
   guestStatus: GuestOrderStatus;
   derivedStatus: DerivedTableStatusResult;
+  kitchenQueue: GuestKitchenQueueDTO | null;
   latestCancelledRound: {
     round_no: number;
     cancel_reason: string | null;
@@ -130,4 +141,12 @@ export interface GuestTableBootstrap {
   pricing: CartPricingSummary;
   hasRated: boolean;
   realtimeToken: string;
+  realtimeGuestChannel?: string;
 }
+
+export type GuestLiveStateDTO = Omit<
+  GuestTableBootstrap,
+  "categories" | "menuItems" | "addons" | "offers"
+> & {
+  lite: true;
+};

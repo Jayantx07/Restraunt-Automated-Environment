@@ -20,21 +20,27 @@ describe("adminSettingsSchema & PATCH /api/admin/settings kitchen_mode", () => {
     vi.clearAllMocks();
   });
 
-  it("defaults kitchenMode to screen_only and accepts thermal_printer", () => {
+  it("defaults kitchenMode to screen_only, serviceMode to waiter, and kitchenQueueEtaEnabled to false", () => {
     const defaultParsed = adminSettingsSchema.parse({
       restaurantName: "Dhaba Express",
       scanTimeoutMinutes: 10,
       alertEscalationMinutes: 2,
     });
     expect(defaultParsed.kitchenMode).toBe("screen_only");
+    expect(defaultParsed.serviceMode).toBe("waiter");
+    expect(defaultParsed.kitchenQueueEtaEnabled).toBe(false);
 
     const thermalParsed = adminSettingsSchema.parse({
       restaurantName: "Dhaba Express",
       scanTimeoutMinutes: 10,
       alertEscalationMinutes: 2,
       kitchenMode: "thermal_printer",
+      serviceMode: "cafe_direct",
+      kitchenQueueEtaEnabled: true,
     });
     expect(thermalParsed.kitchenMode).toBe("thermal_printer");
+    expect(thermalParsed.serviceMode).toBe("cafe_direct");
+    expect(thermalParsed.kitchenQueueEtaEnabled).toBe(true);
   });
 
   it("persists kitchen_mode on PATCH /api/admin/settings", async () => {
@@ -74,6 +80,8 @@ describe("adminSettingsSchema & PATCH /api/admin/settings kitchen_mode", () => {
                       google_review_url: "",
                       require_table_pin: false,
                       kitchen_mode: payload.kitchen_mode,
+                      service_mode: payload.service_mode,
+                      kitchen_queue_eta_enabled: payload.kitchen_queue_eta_enabled,
                     },
                     error: null,
                   }),
@@ -113,9 +121,13 @@ describe("adminSettingsSchema & PATCH /api/admin/settings kitchen_mode", () => {
     const res = await PATCH(req);
     expect(res.status).toBe(200);
     expect(upserted[0]?.kitchen_mode).toBe("thermal_printer");
+    expect(upserted[0]?.service_mode).toBe("waiter");
+    expect(upserted[0]?.kitchen_queue_eta_enabled).toBe(false);
     const json = (await res.json()) as {
-      settings: { kitchen_mode: string };
+      settings: { kitchen_mode: string; service_mode: string; kitchen_queue_eta_enabled: boolean };
     };
     expect(json.settings.kitchen_mode).toBe("thermal_printer");
+    expect(json.settings.service_mode).toBe("waiter");
+    expect(json.settings.kitchen_queue_eta_enabled).toBe(false);
   });
 });

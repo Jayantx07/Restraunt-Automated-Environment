@@ -126,4 +126,10 @@ export const ta: Dictionary = {
   searchDishesPlaceholder: "உணவுகளைத் தேடுங்கள்...",
   recentSearchesLabel: "சமீபத்திய தேடல்கள்",
   allCategoriesLabel: "அனைத்தும்",
+  estimatedPrepPrefix: "மதிப்பிடப்பட்ட நேரம்:",
+  minutesUnit: "நிமி",
+  orderReadyTitle: "உங்கள் ஆர்டர் தயாராகிவிட்டது!",
+  orderReadySubtitle: "சமையலறையில் புதிதாகத் தயாரானது",
+  cafeSeatReadyHint: "வரவேற்கிறோம்! உணவுகளைத் தேர்ந்தெடுத்து நேரடியாக சமையலறைக்கு அனுப்புங்கள்.",
+  cafeNoWaiterNotice: "சுய-சேவை முறை · ஆர்டர்கள் நேரடியாக சமையலறைக்குச் செல்லும்.",
 };

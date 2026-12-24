@@ -1,7 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
+import { scheduleBackgroundTask } from "@/backend/lib/background-tasks";
 import { appendAuditLog } from "@/backend/lib/guest-session";
 import { jsonError } from "@/backend/lib/http";
+import { broadcastRealtimeSync } from "@/backend/lib/realtime-broadcast";
 import { requireStaffApiContext } from "@/backend/lib/staff-auth";
 
 const updateJobSchema = z.object({
@@ -49,18 +51,27 @@ export async function PATCH(
     return jsonError(error?.message ?? "Print job not found.", 404);
   }
 
-  await appendAuditLog(auth.supabase, {
-    restaurantId: auth.session.restaurantId,
-    sessionId: updated.session_id,
-    actorType: "waiter",
-    actorId: auth.session.staffId,
-    action:
-      parsed.data.status === "printed"
-        ? "kot_printed"
-        : parsed.data.status === "failed"
-          ? "kot_print_failed"
-          : "kot_requeued",
-    details: { jobId: updated.id, errorMessage: parsed.data.errorMessage ?? null },
+  scheduleBackgroundTask(async () => {
+    await Promise.all([
+      appendAuditLog(auth.supabase, {
+        restaurantId: auth.session.restaurantId,
+        sessionId: updated.session_id,
+        actorType: "waiter",
+        actorId: auth.session.staffId,
+        action:
+          parsed.data.status === "printed"
+            ? "kot_printed"
+            : parsed.data.status === "failed"
+              ? "kot_print_failed"
+              : "kot_requeued",
+        details: { jobId: updated.id, errorMessage: parsed.data.errorMessage ?? null },
+      }),
+      broadcastRealtimeSync({
+        restaurantId: auth.session.restaurantId,
+        sessionId: updated.session_id,
+        scope: "print_jobs",
+      }),
+    ]);
   });
 
   return NextResponse.json({ ok: true, job: updated });
