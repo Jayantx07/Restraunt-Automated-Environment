@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import {
   ArrowUpRight,
@@ -319,12 +318,139 @@ async function HomePortalLoader() {
   );
 }
 
+function ProductionHomePortal() {
+  return (
+    <main className="mx-auto flex min-h-screen w-full max-w-5xl flex-col justify-between bg-[#F7F7F7] px-4 py-8 text-[#1E1E1E] sm:px-6">
+      <div className="space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-[#F55905] shadow-2xs">
+              <span className="h-2 w-2 rounded-full bg-[#F55905]" />
+              Live Restaurant OS
+            </span>
+            <TwoToneHeading
+              primary="Smart Dining"
+              secondary="Control Hub"
+              size="xl"
+            />
+            <p className="text-[13px] text-[#8C8C8C]">
+              Table QR ordering, waiter floor management, admin operations, and
+              counter KOT printing.
+            </p>
+          </div>
+
+          <Link
+            href="/scan"
+            className="inline-flex min-h-12 items-center gap-2.5 rounded-full bg-[#1E1E1E] px-5 text-[13px] font-semibold text-white shadow-[0_10px_24px_rgba(30,30,30,0.18)] transition hover:bg-[#2B2B2B]"
+          >
+            <QrCode className="h-4 w-4 text-[#F55905]" />
+            <span>Scan Table QR</span>
+          </Link>
+        </header>
+
+        <section className="shadow-card rounded-[32px] border border-[#EFEFEF] bg-white p-6 sm:p-8">
+          <span className="inline-block rounded-full bg-[#FFF2EA] px-3 py-1 text-[11px] font-semibold text-[#F55905]">
+            Dining Guest
+          </span>
+          <h2 className="mt-3 text-[20px] font-semibold tracking-[-0.02em] text-[#1E1E1E]">
+            At a restaurant table?
+          </h2>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-[#7A7A7A]">
+            Scan the QR code placed on your table to browse the menu, customize
+            dishes, share a live table cart, and play in the Table Games Arcade.
+          </p>
+          <div className="mt-5">
+            <Link
+              href="/scan"
+              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-[#F55905] px-5 text-[13px] font-semibold text-white shadow-sm transition hover:bg-[#E04E00]"
+            >
+              <QrCode className="h-4 w-4" />
+              <span>Open QR Scanner →</span>
+            </Link>
+          </div>
+        </section>
+
+        <section className="shadow-card rounded-[32px] border border-[#EFEFEF] bg-white p-5 sm:p-6">
+          <h2 className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[#8C8C8C]">
+            Staff &amp; Operations
+          </h2>
+          <div className="mt-3.5 grid gap-3 sm:grid-cols-3">
+            <Link
+              href="/staff"
+              className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#1E1E1E] shadow-2xs transition-colors group-hover:bg-[#F55905] group-hover:text-white">
+                  <UserCheck className="h-4 w-4" />
+                </span>
+                <ArrowUpRight className="h-4 w-4 text-[#8C8C8C] group-hover:text-[#1E1E1E]" />
+              </div>
+              <div className="mt-4">
+                <span className="block text-[15px] font-semibold text-[#1E1E1E]">
+                  Waiter App
+                </span>
+                <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
+                  PIN login · Tables &amp; alerts
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              href="/admin"
+              className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#1E1E1E] shadow-2xs transition-colors group-hover:bg-[#1E1E1E] group-hover:text-white">
+                  <LayoutDashboard className="h-4 w-4" />
+                </span>
+                <ArrowUpRight className="h-4 w-4 text-[#8C8C8C] group-hover:text-[#1E1E1E]" />
+              </div>
+              <div className="mt-4">
+                <span className="block text-[15px] font-semibold text-[#1E1E1E]">
+                  Admin Dashboard
+                </span>
+                <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
+                  Menu, offers, tables &amp; staff
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              href="/station"
+              className="group flex flex-col justify-between rounded-[24px] border border-[#EBEBEB] bg-[#F7F7F7] p-4 transition hover:border-[#F55905]/40 hover:bg-[#FFF2EA]/50"
+            >
+              <div className="flex items-center justify-between">
+                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[#1E1E1E] shadow-2xs transition-colors group-hover:bg-[#F55905] group-hover:text-white">
+                  <Printer className="h-4 w-4" />
+                </span>
+                <ArrowUpRight className="h-4 w-4 text-[#8C8C8C] group-hover:text-[#1E1E1E]" />
+              </div>
+              <div className="mt-4">
+                <span className="block text-[15px] font-semibold text-[#1E1E1E]">
+                  KOT Print Station
+                </span>
+                <span className="mt-0.5 block text-[12px] text-[#8C8C8C]">
+                  Counter 80 mm thermal queue
+                </span>
+              </div>
+            </Link>
+          </div>
+        </section>
+      </div>
+
+      <footer className="pt-8 text-center text-[12px] text-[#8C8C8C]">
+        Smart Dining OS · Live Restaurant Operations
+      </footer>
+    </main>
+  );
+}
+
 export default function HomePage() {
   if (
     process.env.NODE_ENV !== "development" &&
     process.env.NEXT_PUBLIC_ENABLE_DEV_WAITER_CONTROLS !== "true"
   ) {
-    notFound();
+    return <ProductionHomePortal />;
   }
 
   return (
